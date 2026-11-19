@@ -146,7 +146,7 @@ export class GitHubRepository {
 		const commit = await this.#json<{ sha: string }>( "POST", "/git/commits", { message, tree: tree.sha, parents: [ parentCommitSha ] }, "create the commit" );
 		const response = await this.#request( "PATCH", `/git/refs/heads/${encodeURIComponent( this.#branch )}`, { sha: commit.sha, force: false } );
 		if( response.status === 422 )
-			throw new ToolFailure( "The vault changed while the file was being moved. Try the move again." );
+			throw new ToolFailure( "The repository changed while the file was being moved. Try the move again." );
 		await this.#requireSuccess( response, "update the branch" );
 	}
 

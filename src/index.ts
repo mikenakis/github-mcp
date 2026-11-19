@@ -5,7 +5,7 @@ import { publicOrigin, type Environment, type GrantProperties } from "./environm
 import { GitHubRepository } from "./github.ts";
 import { createServer } from "./tools.ts";
 
-const scope = "vault";
+const scope = "files";
 const ninetyDaysInSeconds = 90 * 24 * 60 * 60;
 
 /**

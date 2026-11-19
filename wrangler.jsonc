@@ -10,8 +10,9 @@
 	"workers_dev": false,
 	"send_metrics": false,
 	"kv_namespaces": [
-		// [Claude] The id is filled in once the namespace is created with `wrangler kv namespace create OAUTH_KV`.
-		{ "binding": "OAUTH_KV", "id": "TO-BE-CREATED" }
+		// [Claude] The namespace is titled "github-mcp-OAUTH_KV" on Cloudflare, because the title "OAUTH_KV" is taken by
+		// the namespace of claude-bridge.
+		{ "binding": "OAUTH_KV" }
 	],
 	"vars": {
 		"ALLOWED_GITHUB_LOGIN": "owner",

@@ -9,7 +9,7 @@ export function repositoryPathFromUserPath( userPath: string ): string {
 	const segments = path.split( "/" );
 	for( const segment of segments )
 		if( segment === "" || segment === "." || segment === ".." )
-			throw new ToolFailure( `Invalid path: "${userPath}". Use a plain path relative to the root of the vault.` );
+			throw new ToolFailure( `Invalid path: "${userPath}". Use a plain path relative to the root of the repository.` );
 	return path;
 }
 

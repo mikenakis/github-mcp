@@ -29,20 +29,19 @@ async function guarded( body: () => Promise<ToolResult> ): Promise<ToolResult> {
 	}
 }
 
-const pathField = z.string().describe( "Path of the file, relative to the root of the vault, e.g. \"docs/notes.md\"." );
+const pathField = z.string().describe( "Path of the file, relative to the root of the repository, e.g. \"notes.md\"." );
 const messageField = z.string().describe( "A one-line commit message saying what changed." );
 
 export function createServer( repository: GitHubRepository, clientName: string | undefined ): McpServer {
 	const server = new McpServer( { name: "github-mcp", version: "1.0.0" }, {
-		instructions: "Reads and edits the Markdown notes in an Obsidian vault, which is a GitHub repository. " +
-			"His docs are under the folder \"Claude\"; the rest of the vault holds his blog and other notes. " +
+		instructions: "Reads and edits the docs, which are Markdown files in a private GitHub repository. " +
 			"Every change is a commit. Prefer replace_text and insert_text for small edits; " +
 			"use write_file only to rewrite a whole file, passing the version that read_file returned."
 	} );
 
 	server.registerTool( "list_files", {
-		description: "Lists the files and folders directly under a folder of the vault.",
-		inputSchema: z.object( { path: z.string().describe( "Folder path relative to the root of the vault; empty for the root." ) } ),
+		description: "Lists the files and folders directly under a folder of the repository.",
+		inputSchema: z.object( { path: z.string().describe( "Folder path relative to the root of the repository; empty for the root." ) } ),
 		annotations: { readOnlyHint: true }
 	}, async ( { path } ) => guarded( async () => {
 		const folder = path.trim() === "" ? "" : repositoryPathFromUserPath( path );
@@ -132,7 +131,7 @@ export function createServer( repository: GitHubRepository, clientName: string |
 		description: "Renames or moves a file; fails if the destination already exists.",
 		inputSchema: z.object( {
 			from_path: pathField,
-			to_path: z.string().describe( "The new path, relative to the root of the vault." ),
+			to_path: z.string().describe( "The new path, relative to the root of the repository." ),
 			message: messageField
 		} )
 	}, async ( { from_path, to_path, message } ) => guarded( async () => {

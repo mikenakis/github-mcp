@@ -17,7 +17,7 @@ export const authorizationHandler: ExportedHandler<Environment> = {
 			if( url.pathname === "/callback" && request.method === "GET" )
 				return await handleGitHubCallback( request, environment );
 			if( url.pathname === "/" )
-				return new Response( "GitHub MCP: an MCP server for one Obsidian vault.\n", { headers: { "Content-Type": "text/plain; charset=utf-8" } } );
+				return new Response( "GitHub MCP: an MCP server for the Markdown files of one GitHub repository.\n", { headers: { "Content-Type": "text/plain; charset=utf-8" } } );
 			return new Response( "Not found\n", { status: 404 } );
 		} catch( error ) {
 			if( error instanceof AuthorizationError ) {
@@ -40,7 +40,7 @@ async function showConsent( request: Request, environment: Environment ): Promis
 	const description = await oauth.describeConsent( authRequest );
 	const consent = await oauth.beginConsent( authRequest );
 	const body = consentBody( description, consent.handle );
-	return htmlPage( "Allow access to the vault?", body, 200, consent.headers );
+	return htmlPage( "Allow access to the files?", body, 200, consent.headers );
 }
 
 function consentBody( description: ConsentDescription, handle: string ): string {
@@ -48,7 +48,7 @@ function consentBody( description: ConsentDescription, handle: string ): string 
 		? "<p><strong>Warning:</strong> the answer goes to a program on this computer, which may not be the app it claims to be.</p>"
 		: "";
 	return `
-		<p><strong>${escaped( description.clientName )}</strong> asks to read and change the files of the vault.</p>
+		<p><strong>${escaped( description.clientName )}</strong> asks to read and change the files of the repository.</p>
 		<p>The answer goes to <strong>${escaped( description.redirectHost )}</strong>.</p>
 		${loopbackWarning}
 		<p>Allowing it takes you to GitHub to confirm who you are.</p>
