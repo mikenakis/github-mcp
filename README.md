@@ -1,8 +1,8 @@
 # GitHub MCP
 
 A remote MCP server, running as a Cloudflare Worker at `https://github-mcp.example.com/mcp`, that lets AI apps such as
-claude.ai read and edit the Markdown files of the private GitHub repository `owner/repository`. Every change is a commit authored by the owner of the token, with a `Co-Authored-By:` line
-naming the app that made it.
+claude.ai read and edit the Markdown files of the private GitHub repository `owner/repository`. Every change is a
+commit authored by the owner of the token, with a `Co-Authored-By:` line naming the app that made it.
 
 Designation: claude-first. Claude commits and pushes changes here without asking.
 
