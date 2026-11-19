@@ -1,0 +1,195 @@
+import { assert, ToolFailure } from "./failure.ts";
+
+export interface FileVersion {
+	path: string;
+	text: string;
+	/** [Claude] The blob SHA of the file, which a later write passes back to prove it started from this version. */
+	version: string;
+}
+
+export interface DirectoryEntry {
+	path: string;
+	kind: "file" | "directory";
+}
+
+export interface SearchHit {
+	path: string;
+	fragments: string[];
+}
+
+export type Fetcher = ( input: string, init?: RequestInit ) => Promise<Response>;
+
+const apiOrigin = "https://api.github.com";
+
+function base64FromText( text: string ): string {
+	const bytes = new TextEncoder().encode( text );
+	let binary = "";
+	for( const byte of bytes )
+		binary += String.fromCharCode( byte );
+	return btoa( binary );
+}
+
+function textFromBase64( base64: string ): string {
+	const binary = atob( base64.replace( /\s/g, "" ) );
+	const bytes = Uint8Array.from( binary, character => character.charCodeAt( 0 ) );
+	return new TextDecoder( "utf-8", { fatal: true, ignoreBOM: false } ).decode( bytes );
+}
+
+function encodedPath( path: string ): string {
+	return path.split( "/" ).map( encodeURIComponent ).join( "/" );
+}
+
+/**
+ * [Claude] Reads and writes the files of one GitHub repository on one branch, through the GitHub REST API.
+ * Every write is one commit, authored by the owner of the token.
+ */
+export class GitHubRepository {
+	readonly #token: string;
+	readonly #owner: string;
+	readonly #name: string;
+	readonly #branch: string;
+	readonly #fetcher: Fetcher;
+
+	constructor( token: string, owner: string, name: string, branch: string, fetcher: Fetcher ) {
+		assert( token !== "" && owner !== "" && name !== "" && branch !== "" );
+		this.#token = token;
+		this.#owner = owner;
+		this.#name = name;
+		this.#branch = branch;
+		this.#fetcher = fetcher;
+	}
+
+	async readFile( path: string ): Promise<FileVersion> {
+		const file = await this.tryReadFile( path );
+		if( file === undefined )
+			throw new ToolFailure( `There is no file "${path}".` );
+		return file;
+	}
+
+	/**
+	 * [Claude] Returns the file, or `undefined` if nothing exists at that path.
+	 */
+	async tryReadFile( path: string ): Promise<FileVersion | undefined> {
+		const response = await this.#request( "GET", `/contents/${encodedPath( path )}?ref=${encodeURIComponent( this.#branch )}` );
+		if( response.status === 404 )
+			return undefined;
+		await this.#requireSuccess( response, `read "${path}"` );
+		const body = await response.json() as { type?: string; content?: string; sha?: string; encoding?: string };
+		if( Array.isArray( body ) )
+			throw new ToolFailure( `"${path}" is a directory, not a file.` );
+		if( body.type !== "file" || body.encoding !== "base64" || body.content === undefined || body.sha === undefined )
+			throw new ToolFailure( `"${path}" is not a regular file that can be read as text.` );
+		let text: string;
+		try {
+			text = textFromBase64( body.content );
+		} catch {
+			throw new ToolFailure( `"${path}" is not a UTF-8 text file.` );
+		}
+		return { path, text, version: body.sha };
+	}
+
+	async listDirectory( path: string ): Promise<DirectoryEntry[]> {
+		const suffix = path === "" ? "" : `/${encodedPath( path )}`;
+		const response = await this.#request( "GET", `/contents${suffix}?ref=${encodeURIComponent( this.#branch )}` );
+		if( response.status === 404 )
+			throw new ToolFailure( `There is no directory "${path}".` );
+		await this.#requireSuccess( response, `list "${path}"` );
+		const body = await response.json() as unknown;
+		if( !Array.isArray( body ) )
+			throw new ToolFailure( `"${path}" is a file, not a directory.` );
+		const entries = body as { path: string; type: string }[];
+		return entries.map( entry => ( { path: entry.path, kind: entry.type === "dir" ? "directory" : "file" } ) );
+	}
+
+	/**
+	 * [Claude] Writes the file; `version` is the version the change started from, or `undefined` to create a file that
+	 * must not exist yet.
+	 */
+	async writeFile( path: string, text: string, version: string | undefined, message: string ): Promise<string> {
+		const body: Record<string, string> = { message, content: base64FromText( text ), branch: this.#branch };
+		if( version !== undefined )
+			body["sha"] = version;
+		const response = await this.#request( "PUT", `/contents/${encodedPath( path )}`, body );
+		if( version === undefined && response.status === 422 )
+			throw new ToolFailure( `"${path}" already exists.` );
+		if( response.status === 409 || ( version !== undefined && response.status === 422 ) )
+			throw new ToolFailure( `"${path}" changed since it was read. Read it again and redo the change.` );
+		await this.#requireSuccess( response, `write "${path}"` );
+		const result = await response.json() as { content: { sha: string } };
+		return result.content.sha;
+	}
+
+	async deleteFile( path: string, version: string, message: string ): Promise<void> {
+		const response = await this.#request( "DELETE", `/contents/${encodedPath( path )}`, { message, sha: version, branch: this.#branch } );
+		if( response.status === 404 )
+			throw new ToolFailure( `There is no file "${path}".` );
+		if( response.status === 409 || response.status === 422 )
+			throw new ToolFailure( `"${path}" changed since it was read. Read it again and redo the change.` );
+		await this.#requireSuccess( response, `delete "${path}"` );
+	}
+
+	/**
+	 * [Claude] Moves a file in one commit, through the Git Data API, because the Contents API can only create and delete.
+	 * The branch is updated without force, so a commit that landed in between makes the move fail instead of losing it.
+	 */
+	async moveFile( fromPath: string, toPath: string, version: string, message: string ): Promise<void> {
+		const reference = await this.#json<{ object: { sha: string } }>( "GET", `/git/ref/heads/${encodeURIComponent( this.#branch )}`, undefined, "read the branch" );
+		const parentCommitSha = reference.object.sha;
+		const parentCommit = await this.#json<{ tree: { sha: string } }>( "GET", `/git/commits/${parentCommitSha}`, undefined, "read the latest commit" );
+		const tree = await this.#json<{ sha: string }>( "POST", "/git/trees", {
+			base_tree: parentCommit.tree.sha,
+			tree: [
+				{ path: toPath, mode: "100644", type: "blob", sha: version },
+				{ path: fromPath, mode: "100644", type: "blob", sha: null }
+			]
+		}, "build the new tree" );
+		const commit = await this.#json<{ sha: string }>( "POST", "/git/commits", { message, tree: tree.sha, parents: [ parentCommitSha ] }, "create the commit" );
+		const response = await this.#request( "PATCH", `/git/refs/heads/${encodeURIComponent( this.#branch )}`, { sha: commit.sha, force: false } );
+		if( response.status === 422 )
+			throw new ToolFailure( "The vault changed while the file was being moved. Try the move again." );
+		await this.#requireSuccess( response, "update the branch" );
+	}
+
+	/**
+	 * [Claude] Searches with GitHub code search, which indexes a commit only some time after it lands, so a file changed
+	 * in the last few minutes may be missing from the results or show its old text.
+	 */
+	async search( phrase: string ): Promise<SearchHit[]> {
+		const query = `"${phrase.replaceAll( "\"", "" )}" repo:${this.#owner}/${this.#name}`;
+		const response = await this.#request( "GET", `/search/code?per_page=30&q=${encodeURIComponent( query )}`, undefined, "application/vnd.github.text-match+json" );
+		await this.#requireSuccess( response, "search" );
+		const body = await response.json() as { items: { path: string; text_matches?: { fragment: string }[] }[] };
+		return body.items.map( item => ( { path: item.path, fragments: ( item.text_matches ?? [] ).map( match => match.fragment ) } ) );
+	}
+
+	async #json<T>( method: string, relativePath: string, body: unknown, action: string ): Promise<T> {
+		const response = await this.#request( method, relativePath, body );
+		await this.#requireSuccess( response, action );
+		return await response.json() as T;
+	}
+
+	async #request( method: string, relativePath: string, body?: unknown, accept = "application/vnd.github+json" ): Promise<Response> {
+		const url = relativePath.startsWith( "/search/" )
+			? `${apiOrigin}${relativePath}`
+			: `${apiOrigin}/repos/${this.#owner}/${this.#name}${relativePath}`;
+		const init: RequestInit = {
+			method,
+			headers: {
+				"Authorization": `Bearer ${this.#token}`,
+				"Accept": accept,
+				"User-Agent": "github-mcp",
+				"X-GitHub-Api-Version": "2022-11-28"
+			}
+		};
+		if( body !== undefined )
+			init.body = JSON.stringify( body );
+		return await this.#fetcher( url, init );
+	}
+
+	async #requireSuccess( response: Response, action: string ): Promise<void> {
+		if( response.ok )
+			return;
+		const detail = await response.text();
+		throw new Error( `GitHub refused to ${action}: HTTP ${response.status} ${detail.slice( 0, 500 )}` );
+	}
+}

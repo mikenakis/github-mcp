@@ -1,0 +1,24 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "github-mcp",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-11-01",
+	"compatibility_flags": [ "nodejs_compat" ],
+	"routes": [
+		{ "pattern": "github-mcp.example.com", "custom_domain": true }
+	],
+	"workers_dev": false,
+	"send_metrics": false,
+	"kv_namespaces": [
+		// [Claude] The id is filled in once the namespace is created with `wrangler kv namespace create OAUTH_KV`.
+		{ "binding": "OAUTH_KV", "id": "TO-BE-CREATED" }
+	],
+	"vars": {
+		"ALLOWED_GITHUB_LOGIN": "owner",
+		"REPOSITORY_OWNER": "owner",
+		"REPOSITORY_NAME": "claude",
+		"REPOSITORY_BRANCH": "main"
+	}
+	// [Claude] The secrets GITHUB_TOKEN, GITHUB_OAUTH_CLIENT_ID and GITHUB_OAUTH_CLIENT_SECRET are set with
+	// `wrangler secret put`, never written here.
+}

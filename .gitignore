@@ -1,0 +1,8 @@
+# [Claude] Installed npm packages; `npm install` recreates them from package-lock.json.
+node_modules/
+
+# [Claude] Local state of Wrangler.
+.wrangler/
+
+# [Claude] Secrets for `wrangler dev`, which must never be committed.
+.dev.vars*

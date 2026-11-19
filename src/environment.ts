@@ -1,0 +1,27 @@
+import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
+
+/**
+ * [Claude] The OAuth provider is configured when the module loads, before any environment exists, so the public
+ * origin is a constant here instead of a variable in `wrangler.jsonc`.
+ */
+export const publicOrigin = "https://github-mcp.example.com";
+
+export interface Environment {
+	OAUTH_KV: KVNamespace;
+	OAUTH_PROVIDER: OAuthHelpers;
+	ALLOWED_GITHUB_LOGIN: string;
+	REPOSITORY_OWNER: string;
+	REPOSITORY_NAME: string;
+	REPOSITORY_BRANCH: string;
+	GITHUB_TOKEN: string;
+	GITHUB_OAUTH_CLIENT_ID: string;
+	GITHUB_OAUTH_CLIENT_SECRET: string;
+}
+
+/**
+ * [Claude] Represents what the OAuth provider stores with each grant and hands to the MCP handler as `ctx.props`.
+ */
+export interface GrantProperties {
+	githubLogin: string;
+	clientName: string | undefined;
+}
