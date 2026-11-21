@@ -6,9 +6,6 @@ commit authored by the owner of the token, with a `Co-Authored-By:` line naming 
 
 Designation: claude-first. Claude commits and pushes changes here without asking.
 
-The design, with the alternatives that were examined and the decisions behind it, is in the Claude Doc
-[GitHub MCP: Design](https://claude.ai/artifact/M5mvK6r22oECRPKNf9L2zy).
-
 | Command | What it does |
 | --- | --- |
 | `npm run check` | Type-checks the code with `tsc`. |
