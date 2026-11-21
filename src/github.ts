@@ -17,9 +17,53 @@ export interface SearchHit {
 	fragments: string[];
 }
 
+export interface CommitFile {
+	path: string;
+	/** [Claude] The path that the file had before the commit, for a renamed or copied file; otherwise `undefined`. */
+	previousPath: string | undefined;
+	/** [Claude] The status that GitHub reports: "added", "removed", "modified", "renamed", "copied" or "changed". */
+	status: string;
+	/** [Claude] The unified diff of the file, or `undefined` when GitHub gives none, as for a binary or a huge file. */
+	patch: string | undefined;
+}
+
+export interface Commit {
+	id: string;
+	/** [Claude] The author date, in the ISO 8601 form that GitHub reports. */
+	date: string;
+	authorName: string;
+	message: string;
+	files: CommitFile[];
+}
+
+/**
+ * [Claude] Each listed commit costs one request to GitHub on top of the list itself, because the list does not include
+ * the files of each commit.
+ * A Worker on the Workers Free plan may make at most 50 such requests per invocation
+ * (https://developers.cloudflare.com/workers/platform/limits/), so the count stays well below that.
+ */
+export const maximumCommitCount = 20;
+
 export type Fetcher = ( input: string, init?: RequestInit ) => Promise<Response>;
 
 const apiOrigin = "https://api.github.com";
+const commitIdPattern = /^[0-9a-f]{4,40}$/i;
+
+interface GitHubCommit {
+	sha: string;
+	commit: { author: { name: string; date: string }; message: string };
+	files?: { filename: string; previous_filename?: string; status: string; patch?: string }[];
+}
+
+function commitFromGitHubCommit( body: GitHubCommit ): Commit {
+	const files = ( body.files ?? [] ).map( file => ( {
+		path: file.filename,
+		previousPath: file.previous_filename,
+		status: file.status,
+		patch: file.patch
+	} ) );
+	return { id: body.sha, date: body.commit.author.date, authorName: body.commit.author.name, message: body.commit.message, files };
+}
 
 function base64FromText( text: string ): string {
 	const bytes = new TextEncoder().encode( text );
@@ -160,6 +204,34 @@ export class GitHubRepository {
 		await this.#requireSuccess( response, "search" );
 		const body = await response.json() as { items: { path: string; text_matches?: { fragment: string }[] }[] };
 		return body.items.map( item => ( { path: item.path, fragments: ( item.text_matches ?? [] ).map( match => match.fragment ) } ) );
+	}
+
+	/**
+	 * [Claude] Returns the latest commits of the branch, newest first, that touched `path` (a file or a folder; empty
+	 * for the whole repository), skipping the `( page - 1 ) * count` newer ones.
+	 * GitHub follows a file only under its current path, so the history of a file stops where the file was moved.
+	 */
+	async listCommits( path: string, count: number, page: number ): Promise<Commit[]> {
+		assert( Number.isInteger( count ) && count >= 1 && count <= maximumCommitCount );
+		assert( Number.isInteger( page ) && page >= 1 );
+		const pathQuery = path === "" ? "" : `&path=${encodeURIComponent( path )}`;
+		const query = `?sha=${encodeURIComponent( this.#branch )}${pathQuery}&per_page=${count}&page=${page}`;
+		const entries = await this.#json<{ sha: string }[]>( "GET", `/commits${query}`, undefined, "list the commits" );
+		return await Promise.all( entries.map( entry => this.readCommit( entry.sha ) ) );
+	}
+
+	/**
+	 * [Claude] Returns the commit with its files and their diffs; `id` may be the full SHA or a unique prefix of it.
+	 */
+	async readCommit( id: string ): Promise<Commit> {
+		if( !commitIdPattern.test( id ) )
+			throw new ToolFailure( `"${id}" is not a commit id. Use an id that list_commits returned.` );
+		const response = await this.#request( "GET", `/commits/${id}` );
+		if( response.status === 404 || response.status === 422 )
+			throw new ToolFailure( `No single commit has the id "${id}".` );
+		await this.#requireSuccess( response, `read the commit "${id}"` );
+		const body = await response.json() as GitHubCommit;
+		return commitFromGitHubCommit( body );
 	}
 
 	async #json<T>( method: string, relativePath: string, body: unknown, action: string ): Promise<T> {

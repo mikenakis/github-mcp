@@ -1,7 +1,8 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod";
 import { ToolFailure } from "./failure.ts";
-import type { GitHubRepository } from "./github.ts";
+import { maximumCommitCount, type GitHubRepository } from "./github.ts";
+import { commitDetail, commitListing } from "./history.ts";
 import { commitMessageWithTrailer, repositoryPathFromUserPath, textWithInsertion, textWithReplacement } from "./text.ts";
 
 interface ToolResult {
@@ -31,12 +32,18 @@ async function guarded( body: () => Promise<ToolResult> ): Promise<ToolResult> {
 
 const pathField = z.string().describe( "Path of the file, relative to the root of the repository, e.g. \"notes.md\"." );
 const messageField = z.string().describe( "A one-line commit message saying what changed." );
+const defaultCommitCount = 10;
+
+function optionalRepositoryPath( userPath: string | undefined ): string | undefined {
+	return userPath === undefined || userPath.trim() === "" ? undefined : repositoryPathFromUserPath( userPath );
+}
 
 export function createServer( repository: GitHubRepository, clientName: string | undefined ): McpServer {
 	const server = new McpServer( { name: "github-mcp", version: "1.0.0" }, {
 		instructions: "Reads and edits the docs, which are Markdown files in a private GitHub repository. " +
 			"Every change is a commit. Prefer replace_text and insert_text for small edits; " +
-			"use write_file only to rewrite a whole file, passing the version that read_file returned."
+			"use write_file only to rewrite a whole file, passing the version that read_file returned. " +
+			"list_commits and show_commit show what changed when, and by whom."
 	} );
 
 	server.registerTool( "list_files", {
@@ -70,6 +77,41 @@ export function createServer( repository: GitHubRepository, clientName: string |
 			return success( "Nothing found." );
 		const blocks = hits.map( hit => [ hit.path, ...hit.fragments.map( fragment => `    ${fragment.replaceAll( "\n", "\n    " )}` ) ].join( "\n" ) );
 		return success( blocks.join( "\n\n" ) );
+	} ) );
+
+	server.registerTool( "list_commits", {
+		description: "Lists the latest commits, newest first, each with its id, date, who made it, its message and the files " +
+			"it added, changed, moved or deleted. Use it to find what changed recently, which file changed last, " +
+			"or the history of a file or folder; the history of a file stops where the file was moved.",
+		inputSchema: z.object( {
+			path: z.string().optional().describe( "A file or folder, relative to the root of the repository, to list only " +
+				"the commits that touched it; omit for all commits." ),
+			count: z.number().int().min( 1 ).max( maximumCommitCount ).optional().describe( "How many commits to list; " +
+				`${defaultCommitCount} if omitted, at most ${maximumCommitCount}.` ),
+			page: z.number().int().min( 1 ).optional().describe( "1, or omitted, for the latest commits; 2 for the ones " +
+				"before those, and so on." )
+		} ),
+		annotations: { readOnlyHint: true }
+	}, async ( { path, count, page } ) => guarded( async () => {
+		const repositoryPath = optionalRepositoryPath( path );
+		const commits = await repository.listCommits( repositoryPath ?? "", count ?? defaultCommitCount, page ?? 1 );
+		if( commits.length === 0 )
+			return success( repositoryPath === undefined ? "No commits found." : `No commits found for "${repositoryPath}".` );
+		return success( commitListing( commits ) );
+	} ) );
+
+	server.registerTool( "show_commit", {
+		description: "Shows what exactly changed in one commit: its whole message and the diff of each file it touched. " +
+			"A long result is cut short; pass a path to see the changes of one file only.",
+		inputSchema: z.object( {
+			id: z.string().min( 1 ).describe( "The commit id that list_commits returned, e.g. \"a1b2c3d\"." ),
+			path: z.string().optional().describe( "A file or folder, relative to the root of the repository, to show only " +
+				"its changes; omit for all files." )
+		} ),
+		annotations: { readOnlyHint: true }
+	}, async ( { id, path } ) => guarded( async () => {
+		const commit = await repository.readCommit( id.trim() );
+		return success( commitDetail( commit, optionalRepositoryPath( path ) ) );
 	} ) );
 
 	server.registerTool( "create_file", {

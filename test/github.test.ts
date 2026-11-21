@@ -95,6 +95,40 @@ describe( "GitHubRepository", () => {
 		expect( requests[4]?.body ).toEqual( { sha: "c2", force: false } );
 	} );
 
+	test( "lists the commits of a folder, reading each one for its files", async () => {
+		const detail = ( sha: string ) => json( 200, {
+			sha,
+			commit: { author: { name: "John Smith", date: "2026-11-20T13:22:00Z" }, message: `Commit ${sha}` },
+			files: [ { filename: "docs/a.md", status: "added", patch: "+x" } ]
+		} );
+		const { fetcher, requests } = scriptedFetcher( [ json( 200, [ { sha: "cc22" }, { sha: "cc11" } ] ), detail( "cc22" ), detail( "cc11" ) ] );
+		const commits = await repository( fetcher ).listCommits( "docs", 2, 3 );
+		expect( requests.map( request => request.url ) ).toEqual( [
+			"https://api.github.com/repos/owner/repository/commits?sha=master&path=docs&per_page=2&page=3",
+			"https://api.github.com/repos/owner/repository/commits/cc22",
+			"https://api.github.com/repos/owner/repository/commits/cc11"
+		] );
+		expect( commits.map( commit => commit.id ) ).toEqual( [ "cc22", "cc11" ] );
+		expect( commits[0]?.files ).toEqual( [ { path: "docs/a.md", previousPath: undefined, status: "added", patch: "+x" } ] );
+	} );
+
+	test( "lists the commits of the whole repository without a path filter", async () => {
+		const { fetcher, requests } = scriptedFetcher( [ json( 200, [] ) ] );
+		expect( await repository( fetcher ).listCommits( "", 10, 1 ) ).toEqual( [] );
+		expect( requests[0]?.url ).toBe( "https://api.github.com/repos/owner/repository/commits?sha=master&per_page=10&page=1" );
+	} );
+
+	test( "refuses a commit id that is not hexadecimal, without asking GitHub", async () => {
+		const { fetcher, requests } = scriptedFetcher( [] );
+		await expect( repository( fetcher ).readCommit( "../contents" ) ).rejects.toThrow( ToolFailure );
+		expect( requests ).toEqual( [] );
+	} );
+
+	test( "reports a missing commit", async () => {
+		const { fetcher } = scriptedFetcher( [ json( 422, { message: "No commit found for SHA: abcd" } ) ] );
+		await expect( repository( fetcher ).readCommit( "abcd" ) ).rejects.toThrow( /No single commit/ );
+	} );
+
 	test( "fails a GitHub error loudly", async () => {
 		const { fetcher } = scriptedFetcher( [ json( 500, { message: "boom" } ) ] );
 		const promise = repository( fetcher ).readFile( "a.md" );
