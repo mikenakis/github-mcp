@@ -2,7 +2,6 @@ import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { createMcpHandler } from "agents/mcp/server";
 import { authorizationHandler } from "./authorization.ts";
 import { publicOrigin, type Environment, type GrantProperties } from "./environment.ts";
-import { GitHubRepository } from "./github.ts";
 import { createServer } from "./tools.ts";
 
 const scope = "files";
@@ -15,9 +14,8 @@ const ninetyDaysInSeconds = 90 * 24 * 60 * 60;
 const mcpHandler: ExportedHandlerWithFetch<Environment> = {
 	async fetch( request, environment, context ) {
 		const properties = ( context as ExecutionContext & { props: GrantProperties } ).props;
-		const repository = new GitHubRepository( environment.GITHUB_TOKEN, environment.REPOSITORY_OWNER,
-			environment.REPOSITORY_NAME, environment.REPOSITORY_BRANCH, ( input, init ) => fetch( input, init ) );
-		const handler = createMcpHandler( () => createServer( repository, properties.clientName ), {
+		const fetcher = ( input: string, init?: RequestInit ) => fetch( input, init );
+		const handler = createMcpHandler( () => createServer( environment.GITHUB_TOKEN, fetcher, properties.clientName ), {
 			route: "/mcp",
 			allowedHostnames: [ new URL( publicOrigin ).hostname ]
 		} );

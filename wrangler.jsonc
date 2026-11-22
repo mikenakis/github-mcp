@@ -15,10 +15,7 @@
 		{ "binding": "OAUTH_KV" }
 	],
 	"vars": {
-		"ALLOWED_GITHUB_LOGIN": "owner",
-		"REPOSITORY_OWNER": "owner",
-		"REPOSITORY_NAME": "claude",
-		"REPOSITORY_BRANCH": "master"
+		"ALLOWED_GITHUB_LOGIN": "owner"
 	}
 	// [Claude] The secrets GITHUB_TOKEN, GITHUB_OAUTH_CLIENT_ID and GITHUB_OAUTH_CLIENT_SECRET are set with
 	// `wrangler secret put`, never written here.

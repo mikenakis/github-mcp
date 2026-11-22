@@ -10,9 +10,6 @@ export interface Environment {
 	OAUTH_KV: KVNamespace;
 	OAUTH_PROVIDER: OAuthHelpers;
 	ALLOWED_GITHUB_LOGIN: string;
-	REPOSITORY_OWNER: string;
-	REPOSITORY_NAME: string;
-	REPOSITORY_BRANCH: string;
 	GITHUB_TOKEN: string;
 	GITHUB_OAUTH_CLIENT_ID: string;
 	GITHUB_OAUTH_CLIENT_SECRET: string;

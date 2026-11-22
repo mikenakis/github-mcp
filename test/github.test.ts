@@ -129,6 +129,32 @@ describe( "GitHubRepository", () => {
 		await expect( repository( fetcher ).readCommit( "abcd" ) ).rejects.toThrow( /No single commit/ );
 	} );
 
+	test( "opens a repository on its default branch", async () => {
+		const { fetcher, requests } = scriptedFetcher( [
+			json( 200, { default_branch: "main" } ),
+			json( 200, { type: "file", encoding: "base64", content: base64( "x" ), sha: "abc" } )
+		] );
+		const opened = await GitHubRepository.open( "token", " owner/repository ", fetcher );
+		await opened.readFile( "a.md" );
+		expect( requests.map( request => request.url ) ).toEqual( [
+			"https://api.github.com/repos/owner/repository",
+			"https://api.github.com/repos/owner/repository/contents/a.md?ref=main"
+		] );
+	} );
+
+	test( "refuses a repository name that is not owner/name, without asking GitHub", async () => {
+		for( const name of [ "vault", "owner/repository/extra", "../vault", "owner/", "owner/.." ] ) {
+			const { fetcher, requests } = scriptedFetcher( [] );
+			await expect( GitHubRepository.open( "token", name, fetcher ) ).rejects.toThrow( /not a repository name/ );
+			expect( requests ).toEqual( [] );
+		}
+	} );
+
+	test( "reports a repository that does not exist or cannot be reached", async () => {
+		const { fetcher } = scriptedFetcher( [ json( 404, { message: "Not Found" } ) ] );
+		await expect( GitHubRepository.open( "token", "owner/nope", fetcher ) ).rejects.toThrow( /no access to it/ );
+	} );
+
 	test( "fails a GitHub error loudly", async () => {
 		const { fetcher } = scriptedFetcher( [ json( 500, { message: "boom" } ) ] );
 		const promise = repository( fetcher ).readFile( "a.md" );

@@ -48,6 +48,7 @@ export type Fetcher = ( input: string, init?: RequestInit ) => Promise<Response>
 
 const apiOrigin = "https://api.github.com";
 const commitIdPattern = /^[0-9a-f]{4,40}$/i;
+const repositoryNamePattern = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)$/;
 
 interface GitHubCommit {
 	sha: string;
@@ -79,6 +80,15 @@ function textFromBase64( base64: string ): string {
 	return new TextDecoder( "utf-8", { fatal: true, ignoreBOM: false } ).decode( bytes );
 }
 
+function requestHeaders( token: string, accept: string ): Record<string, string> {
+	return {
+		"Authorization": `Bearer ${token}`,
+		"Accept": accept,
+		"User-Agent": "github-mcp",
+		"X-GitHub-Api-Version": "2022-11-28"
+	};
+}
+
 function encodedPath( path: string ): string {
 	return path.split( "/" ).map( encodeURIComponent ).join( "/" );
 }
@@ -93,6 +103,26 @@ export class GitHubRepository {
 	readonly #name: string;
 	readonly #branch: string;
 	readonly #fetcher: Fetcher;
+
+	/**
+	 * [Claude] Opens the repository that the caller names as `owner/name`, on its default branch.
+	 * GitHub answers 404 both for a repository that does not exist and for one that the token cannot reach, so the
+	 * failure names both causes.
+	 */
+	static async open( token: string, fullName: string, fetcher: Fetcher ): Promise<GitHubRepository> {
+		const match = repositoryNamePattern.exec( fullName.trim() );
+		if( match === null || match[2] === "." || match[2] === ".." )
+			throw new ToolFailure( `"${fullName}" is not a repository name; give it as owner/name, e.g. "owner/repository".` );
+		const owner = match[1]!;
+		const name = match[2]!;
+		const response = await fetcher( `${apiOrigin}/repos/${owner}/${name}`, { method: "GET", headers: requestHeaders( token, "application/vnd.github+json" ) } );
+		if( response.status === 404 )
+			throw new ToolFailure( `There is no repository "${owner}/${name}", or this server has no access to it.` );
+		if( !response.ok )
+			throw new Error( `GitHub refused to read the repository "${owner}/${name}": HTTP ${response.status} ${( await response.text() ).slice( 0, 500 )}` );
+		const body = await response.json() as { default_branch: string };
+		return new GitHubRepository( token, owner, name, body.default_branch, fetcher );
+	}
 
 	constructor( token: string, owner: string, name: string, branch: string, fetcher: Fetcher ) {
 		assert( token !== "" && owner !== "" && name !== "" && branch !== "" );
@@ -244,15 +274,7 @@ export class GitHubRepository {
 		const url = relativePath.startsWith( "/search/" )
 			? `${apiOrigin}${relativePath}`
 			: `${apiOrigin}/repos/${this.#owner}/${this.#name}${relativePath}`;
-		const init: RequestInit = {
-			method,
-			headers: {
-				"Authorization": `Bearer ${this.#token}`,
-				"Accept": accept,
-				"User-Agent": "github-mcp",
-				"X-GitHub-Api-Version": "2022-11-28"
-			}
-		};
+		const init: RequestInit = { method, headers: requestHeaders( this.#token, accept ) };
 		if( body !== undefined )
 			init.body = JSON.stringify( body );
 		return await this.#fetcher( url, init );
