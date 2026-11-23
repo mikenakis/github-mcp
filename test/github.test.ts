@@ -75,24 +75,73 @@ describe( "GitHubRepository", () => {
 		await expect( repository( fetcher ).writeFile( "a.md", "x", undefined, "Create" ) ).rejects.toThrow( /already exists/ );
 	} );
 
-	test( "moves a file in one commit without forcing the branch", async () => {
-		const { fetcher, requests } = scriptedFetcher( [
-			json( 200, { object: { sha: "c1" } } ),
-			json( 200, { tree: { sha: "t1" } } ),
-			json( 201, { sha: "t2" } ),
-			json( 201, { sha: "c2" } ),
-			json( 200, {} )
-		] );
-		await repository( fetcher ).moveFile( "old.md", "new.md", "blob", "Move" );
-		expect( requests.map( request => request.method ) ).toEqual( [ "GET", "GET", "POST", "POST", "PATCH" ] );
-		expect( requests[2]?.body ).toEqual( {
+	test( "commits several changes at once without forcing the branch", async () => {
+		const { fetcher, requests } = scriptedFetcher( [ json( 201, { sha: "t2" } ), json( 201, { sha: "c2" } ), json( 200, {} ) ] );
+		await repository( fetcher ).commitChanges( "c1", "t1", [
+			{ path: "new.md", mode: "100644", sha: "blob" },
+			{ path: "old.md", mode: "100644", sha: null },
+			{ path: "other.md", mode: "100644", content: "[x](new.md)" }
+		], "Move" );
+		expect( requests.map( request => request.method ) ).toEqual( [ "POST", "POST", "PATCH" ] );
+		expect( requests[0]?.body ).toEqual( {
 			base_tree: "t1",
 			tree: [
 				{ path: "new.md", mode: "100644", type: "blob", sha: "blob" },
-				{ path: "old.md", mode: "100644", type: "blob", sha: null }
+				{ path: "old.md", mode: "100644", type: "blob", sha: null },
+				{ path: "other.md", mode: "100644", type: "blob", content: "[x](new.md)" }
 			]
 		} );
-		expect( requests[4]?.body ).toEqual( { sha: "c2", force: false } );
+		expect( requests[1]?.body ).toEqual( { message: "Move", tree: "t2", parents: [ "c1" ] } );
+		expect( requests[2]?.body ).toEqual( { sha: "c2", force: false } );
+	} );
+
+	test( "reports a branch that moved during a commit", async () => {
+		const { fetcher } = scriptedFetcher( [ json( 201, { sha: "t2" } ), json( 201, { sha: "c2" } ), json( 422, { message: "not a fast forward" } ) ] );
+		await expect( repository( fetcher ).commitChanges( "c1", "t1", [ { path: "a.md", mode: "100644", sha: null } ], "Delete" ) )
+			.rejects.toThrow( /Nothing was changed/ );
+	} );
+
+	test( "takes a snapshot of the branch with every file of its tree", async () => {
+		const { fetcher, requests } = scriptedFetcher( [
+			json( 200, { object: { sha: "c1" } } ),
+			json( 200, { sha: "t1", truncated: false, tree: [
+				{ path: "docs", mode: "040000", type: "tree", sha: "d" },
+				{ path: "docs/a.md", mode: "100644", type: "blob", sha: "s1", size: 5 },
+				{ path: "lib", mode: "160000", type: "commit", sha: "m" }
+			] } )
+		] );
+		expect( await repository( fetcher ).snapshot() ).toEqual( {
+			commit: "c1",
+			tree: "t1",
+			files: [ { path: "docs/a.md", mode: "100644", sha: "s1", size: 5 } ],
+			otherPaths: [ "lib" ]
+		} );
+		expect( requests.map( request => request.url ) ).toEqual( [
+			"https://api.github.com/repos/owner/repository/git/ref/heads/master",
+			"https://api.github.com/repos/owner/repository/git/trees/c1?recursive=1"
+		] );
+	} );
+
+	test( "reads the texts of files through GraphQL, once per blob, leaving out binary files", async () => {
+		const { fetcher, requests } = scriptedFetcher( [ json( 200, { data: { repository: {
+			b0: { text: "one", isBinary: false, isTruncated: false },
+			b1: { text: null, isBinary: true, isTruncated: false }
+		} } } ) ] );
+		const texts = await repository( fetcher ).readTexts( [
+			{ path: "a.md", mode: "100644", sha: "s1", size: 3 },
+			{ path: "copy of a.md", mode: "100644", sha: "s1", size: 3 },
+			{ path: "b.png", mode: "100644", sha: "s2", size: 9 }
+		] );
+		expect( [ ...texts ] ).toEqual( [ [ "a.md", "one" ], [ "copy of a.md", "one" ] ] );
+		expect( requests[0]?.url ).toBe( "https://api.github.com/graphql" );
+		expect( ( requests[0]?.body as { query: string } ).query ).toContain( "b1: object(oid: \"s2\")" );
+	} );
+
+	test( "refuses to read more text than fits in a Worker, without asking GitHub", async () => {
+		const { fetcher, requests } = scriptedFetcher( [] );
+		await expect( repository( fetcher ).readTexts( [ { path: "huge.md", mode: "100644", sha: "s", size: 50_000_000 } ] ) )
+			.rejects.toThrow( ToolFailure );
+		expect( requests ).toEqual( [] );
 	} );
 
 	test( "lists the commits of a folder, reading each one for its files", async () => {

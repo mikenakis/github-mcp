@@ -1,8 +1,10 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod";
 import { ToolFailure } from "./failure.ts";
-import { GitHubRepository, maximumCommitCount, type Fetcher } from "./github.ts";
+import { GitHubRepository, maximumCommitCount, type Fetcher, type TreeChange } from "./github.ts";
 import { commitDetail, commitListing } from "./history.ts";
+import { isNote, planMoves, type Move } from "./links.ts";
+import { isSearchable, maximumMatchCount, searchResult } from "./search.ts";
 import { commitMessageWithTrailer, repositoryPathFromUserPath, textWithInsertion, textWithReplacement } from "./text.ts";
 
 interface ToolResult {
@@ -35,9 +37,53 @@ const repositoryField = z.string().min( 1 ).describe( "The GitHub repository, as
 const pathField = z.string().describe( "Path of the file, relative to the root of the repository, e.g. \"notes.md\"." );
 const messageField = z.string().describe( "A one-line commit message saying what changed." );
 const defaultCommitCount = 10;
+const maximumMoveCount = 200;
+const maximumListedFileCount = 30;
 
 function optionalRepositoryPath( userPath: string | undefined ): string | undefined {
 	return userPath === undefined || userPath.trim() === "" ? undefined : repositoryPathFromUserPath( userPath );
+}
+
+/**
+ * [Claude] Applies the moves in one commit, together with the link changes that they need, and returns the report.
+ */
+export async function moveAndCommit( repository: GitHubRepository, moves: Move[], message: string ): Promise<ToolResult> {
+	const snapshot = await repository.snapshot();
+	for( const move of moves )
+		for( const other of snapshot.otherPaths )
+			if( other === move.from || other.startsWith( move.from + "/" ) )
+				throw new ToolFailure( `"${other}" is a submodule or link, which this server cannot move.` );
+	const notes = await repository.readTexts( snapshot.files.filter( file => isNote( file.path ) ) );
+	const plan = planMoves( snapshot.files.map( file => file.path ), notes, moves );
+
+	// [Claude] Key the changes by path, so that a path vacated by one move and taken by another gets only the new entry.
+	const files = new Map( snapshot.files.map( file => [ file.path, file ] ) );
+	const changes = new Map<string, TreeChange>();
+	for( const { from } of plan.relocated )
+		changes.set( from, { path: from, mode: files.get( from )!.mode, sha: null } );
+	const sources = new Map( plan.relocated.map( ( { from, to } ) => [ to, from ] ) );
+	for( const [ to, from ] of sources ) {
+		const file = files.get( from )!;
+		const text = plan.rewrites.get( to );
+		changes.set( to, text === undefined ? { path: to, mode: file.mode, sha: file.sha } : { path: to, mode: file.mode, content: text } );
+	}
+	for( const [ path, text ] of plan.rewrites )
+		if( !sources.has( path ) )
+			changes.set( path, { path, mode: files.get( path )!.mode, content: text } );
+	await repository.commitChanges( snapshot.commit, snapshot.tree, [ ...changes.values() ], message );
+
+	const lines: string[] = [];
+	const rewrittenNotes = [ ...plan.rewrites.keys() ];
+	lines.push( `Moved ${plan.relocated.length} files in one commit` + ( plan.rewrittenLinkCount === 0 ? "; no link needed to change." :
+		`, and changed ${plan.rewrittenLinkCount} links in ${rewrittenNotes.length} notes.` ) );
+	if( plan.relocated.length <= maximumListedFileCount )
+		lines.push( "", "Moved:", ...plan.relocated.map( ( { from, to } ) => `${from} → ${to}` ) );
+	if( rewrittenNotes.length > 0 && rewrittenNotes.length <= maximumListedFileCount )
+		lines.push( "", "Links changed in:", ...rewrittenNotes );
+	lines.push( "", `Checked: all ${plan.checkedLinkCount} links in the notes that mention the moved names reach the same targets as before.` );
+	if( plan.mentions.length > 0 )
+		lines.push( "", "These lines still mention an old name in plain text; they were not changed:", ...plan.mentions );
+	return success( lines.join( "\n" ) );
 }
 
 export function createServer( token: string, fetcher: Fetcher, clientName: string | undefined ): McpServer {
@@ -46,6 +92,9 @@ export function createServer( token: string, fetcher: Fetcher, clientName: strin
 			"Every tool takes the repository as owner/name, and works on its default branch. " +
 			"Every change is a commit. Prefer replace_text and insert_text for small edits; " +
 			"use write_file only to rewrite a whole file, passing the version that read_file returned. " +
+			"search returns every matching line, always up to date. " +
+			"move_file and move_files move files or folders and fix every link to and from them in the same commit; " +
+			"to reorganize, prefer one move_files call over many move_file calls. " +
 			"list_commits and show_commit show what changed when, and by whom."
 	} );
 
@@ -87,16 +136,26 @@ export function createServer( token: string, fetcher: Fetcher, clientName: strin
 	} ) );
 
 	server.registerTool( "search", {
-		description: "Finds files of the repository that contain a phrase, with the matching passages. " +
-			"Changes from the last few minutes may not be found yet.",
-		inputSchema: z.object( { repository: repositoryField, phrase: z.string().min( 1 ).describe( "The words to look for." ) } ),
+		description: "Finds every line of the text files of the repository that contains a phrase, ignoring case, and " +
+			"returns the lines grouped by file, with line numbers. A space in the phrase also matches \"%20\", so a file " +
+			"name such as \"Team Notes.md\" also finds the Markdown links to that file. It reads the current files, " +
+			`so it sees changes at once; it shows at most ${maximumMatchCount} lines.`,
+		inputSchema: z.object( {
+			repository: repositoryField,
+			phrase: z.string().min( 1 ).describe( "The text to look for, as it appears in the files." ),
+			folder: z.string().optional().describe( "A folder, relative to the root of the repository, to search only the files " +
+				"under it; omit to search the whole repository." )
+		} ),
 		annotations: { readOnlyHint: true }
-	}, async ( { repository, phrase } ) => guarded( async () => {
-		const hits = await ( await open( repository ) ).search( phrase );
-		if( hits.length === 0 )
-			return success( "Nothing found." );
-		const blocks = hits.map( hit => [ hit.path, ...hit.fragments.map( fragment => `    ${fragment.replaceAll( "\n", "\n    " )}` ) ].join( "\n" ) );
-		return success( blocks.join( "\n\n" ) );
+	}, async ( { repository, phrase, folder } ) => guarded( async () => {
+		const opened = await open( repository );
+		const folderPath = optionalRepositoryPath( folder );
+		const snapshot = await opened.snapshot();
+		const files = snapshot.files.filter( file => isSearchable( file.path ) &&
+			( folderPath === undefined || file.path.toLowerCase().startsWith( folderPath.toLowerCase() + "/" ) ) );
+		if( folderPath !== undefined && files.length === 0 )
+			return success( `There are no text files under "${folderPath}".` );
+		return success( searchResult( await opened.readTexts( files ), phrase ) );
 	} ) );
 
 	server.registerTool( "list_commits", {
@@ -201,26 +260,35 @@ export function createServer( token: string, fetcher: Fetcher, clientName: strin
 		return success( `Rewrote "${repositoryPath}".` );
 	} ) );
 
+	const linkRules = "Every Markdown link, reference definition, HTML src or href and wiki link in the repository that " +
+		"points to a moved file or folder is changed to point to its new place, and so is every relative link inside the " +
+		"moved notes, all in the same commit. Before committing, it checks that every affected link still reaches the same " +
+		"target; if not, nothing is changed. It refuses to rename the folder of a blog post, which needs an alias. " +
+		"It fails if a destination already exists.";
+	const fromField = z.string().describe( "The file or folder to move, relative to the root of the repository." );
+	const toField = z.string().describe( "Its new path, relative to the root of the repository; for a folder, the new path " +
+		"of the folder itself." );
+
 	server.registerTool( "move_file", {
-		description: "Renames or moves a file within the repository; fails if the destination already exists.",
+		description: `Renames or moves one file or folder. ${linkRules}`,
+		inputSchema: z.object( { repository: repositoryField, from_path: fromField, to_path: toField, message: messageField } )
+	}, async ( { repository, from_path, to_path, message } ) => guarded( async () => {
+		const moves = [ { from: repositoryPathFromUserPath( from_path ), to: repositoryPathFromUserPath( to_path ) } ];
+		return await moveAndCommit( await open( repository ), moves, commitMessageWithTrailer( message, clientName ) );
+	} ) );
+
+	server.registerTool( "move_files", {
+		description: "Renames or moves several files or folders in one commit, as if all moved at the same moment, so two " +
+			`files can even swap places. ${linkRules} Use it instead of many move_file calls.`,
 		inputSchema: z.object( {
 			repository: repositoryField,
-			from_path: pathField,
-			to_path: z.string().describe( "The new path, relative to the root of the repository." ),
+			moves: z.array( z.object( { from_path: fromField, to_path: toField } ) ).min( 1 ).max( maximumMoveCount )
+				.describe( `The moves, at most ${maximumMoveCount}; no file or folder may be moved twice.` ),
 			message: messageField
 		} )
-	}, async ( { repository, from_path, to_path, message } ) => guarded( async () => {
-		const fromPath = repositoryPathFromUserPath( from_path );
-		const toPath = repositoryPathFromUserPath( to_path );
-		if( fromPath === toPath )
-			throw new ToolFailure( "The source and the destination are the same path." );
-		const opened = await open( repository );
-		const existing = await opened.tryReadFile( toPath );
-		if( existing !== undefined )
-			throw new ToolFailure( `"${toPath}" already exists.` );
-		const file = await opened.readFile( fromPath );
-		await opened.moveFile( fromPath, toPath, file.version, commitMessageWithTrailer( message, clientName ) );
-		return success( `Moved "${fromPath}" to "${toPath}".` );
+	}, async ( { repository, moves, message } ) => guarded( async () => {
+		const checked = moves.map( move => ( { from: repositoryPathFromUserPath( move.from_path ), to: repositoryPathFromUserPath( move.to_path ) } ) );
+		return await moveAndCommit( await open( repository ), checked, commitMessageWithTrailer( message, clientName ) );
 	} ) );
 
 	server.registerTool( "delete_file", {

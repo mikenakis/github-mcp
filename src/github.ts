@@ -12,10 +12,44 @@ export interface DirectoryEntry {
 	kind: "file" | "directory";
 }
 
-export interface SearchHit {
+/**
+ * [Claude] Represents a file of the repository as the git tree lists it.
+ */
+export interface TreeFile {
 	path: string;
-	fragments: string[];
+	mode: string;
+	sha: string;
+	size: number;
 }
+
+/**
+ * [Claude] Represents the branch at one commit: its files, and the paths of anything else in the tree that is not a
+ * file or a folder, such as a submodule.
+ */
+export interface Snapshot {
+	commit: string;
+	tree: string;
+	files: TreeFile[];
+	otherPaths: string[];
+}
+
+/**
+ * [Claude] Represents one entry of a commit made with `commitChanges`: a file that gets the given blob or text, or a
+ * file that is deleted (`sha: null`).
+ */
+export type TreeChange = { path: string; mode: string; sha: string | null } | { path: string; mode: string; content: string };
+
+/**
+ * [Claude] GraphQL can return the text of many blobs in one request; the batches stay small enough for GitHub to answer
+ * each one well within its timeout of 10 seconds.
+ */
+const blobsPerQuery = 250;
+
+/**
+ * [Claude] A Worker has 128 MB of memory and little CPU time, so a request that would read more text than this
+ * fails before it starts.
+ */
+export const maximumTextBytes = 12_000_000;
 
 export interface CommitFile {
 	path: string;
@@ -203,37 +237,86 @@ export class GitHubRepository {
 	}
 
 	/**
-	 * [Claude] Moves a file in one commit, through the Git Data API, because the Contents API can only create and delete.
-	 * The branch is updated without force, so a commit that landed in between makes the move fail instead of losing it.
+	 * [Claude] Returns the latest commit of the branch with every path in its tree, in two requests.
 	 */
-	async moveFile( fromPath: string, toPath: string, version: string, message: string ): Promise<void> {
+	async snapshot(): Promise<Snapshot> {
 		const reference = await this.#json<{ object: { sha: string } }>( "GET", `/git/ref/heads/${encodeURIComponent( this.#branch )}`, undefined, "read the branch" );
-		const parentCommitSha = reference.object.sha;
-		const parentCommit = await this.#json<{ tree: { sha: string } }>( "GET", `/git/commits/${parentCommitSha}`, undefined, "read the latest commit" );
-		const tree = await this.#json<{ sha: string }>( "POST", "/git/trees", {
-			base_tree: parentCommit.tree.sha,
-			tree: [
-				{ path: toPath, mode: "100644", type: "blob", sha: version },
-				{ path: fromPath, mode: "100644", type: "blob", sha: null }
-			]
-		}, "build the new tree" );
-		const commit = await this.#json<{ sha: string }>( "POST", "/git/commits", { message, tree: tree.sha, parents: [ parentCommitSha ] }, "create the commit" );
-		const response = await this.#request( "PATCH", `/git/refs/heads/${encodeURIComponent( this.#branch )}`, { sha: commit.sha, force: false } );
-		if( response.status === 422 )
-			throw new ToolFailure( "The repository changed while the file was being moved. Try the move again." );
-		await this.#requireSuccess( response, "update the branch" );
+		const commit = reference.object.sha;
+		const tree = await this.#json<{ sha: string; truncated: boolean; tree: { path: string; mode: string; type: string; sha: string; size?: number }[] }>(
+			"GET", `/git/trees/${commit}?recursive=1`, undefined, "list the files" );
+		if( tree.truncated )
+			throw new ToolFailure( `The repository "${this.#owner}/${this.#name}" has more files than GitHub lists in one tree.` );
+		const files: TreeFile[] = [];
+		const otherPaths: string[] = [];
+		for( const entry of tree.tree ) {
+			if( entry.type === "blob" )
+				files.push( { path: entry.path, mode: entry.mode, sha: entry.sha, size: entry.size ?? 0 } );
+			else if( entry.type !== "tree" )
+				otherPaths.push( entry.path );
+		}
+		return { commit, tree: tree.sha, files, otherPaths };
 	}
 
 	/**
-	 * [Claude] Searches with GitHub code search, which indexes a commit only some time after it lands, so a file changed
-	 * in the last few minutes may be missing from the results or show its old text.
+	 * [Claude] Returns the text of each of the files, keyed by path, leaving out binary files; it asks GraphQL for the
+	 * blobs in batches, because the REST API would need one request per file, and a Worker on the Workers Free plan may
+	 * make at most 50 requests per invocation.
 	 */
-	async search( phrase: string ): Promise<SearchHit[]> {
-		const query = `"${phrase.replaceAll( "\"", "" )}" repo:${this.#owner}/${this.#name}`;
-		const response = await this.#request( "GET", `/search/code?per_page=30&q=${encodeURIComponent( query )}`, undefined, "application/vnd.github.text-match+json" );
-		await this.#requireSuccess( response, "search" );
-		const body = await response.json() as { items: { path: string; text_matches?: { fragment: string }[] }[] };
-		return body.items.map( item => ( { path: item.path, fragments: ( item.text_matches ?? [] ).map( match => match.fragment ) } ) );
+	async readTexts( files: TreeFile[] ): Promise<Map<string, string>> {
+		const totalSize = files.reduce( ( sum, file ) => sum + file.size, 0 );
+		if( totalSize > maximumTextBytes )
+			throw new ToolFailure( `That is ${Math.round( totalSize / 1e6 )} MB of files, more than this server can read in one call.` );
+		const shas = [ ...new Set( files.map( file => file.sha ) ) ];
+		const batches: string[][] = [];
+		for( let i = 0; i < shas.length; i += blobsPerQuery )
+			batches.push( shas.slice( i, i + blobsPerQuery ) );
+		const texts = new Map<string, string>();
+		await Promise.all( batches.map( async batch => {
+			const fields = batch.map( ( sha, i ) => `b${i}: object(oid: "${sha}") { ... on Blob { text isBinary isTruncated } }` );
+			const query = `query { repository(owner: "${this.#owner}", name: "${this.#name}") { ${fields.join( " " )} } }`;
+			const body = await this.#json<{ data?: { repository: Record<string, { text: string | null; isBinary: boolean; isTruncated: boolean } | null> }; errors?: unknown[] }>(
+				"POST", "/graphql", { query }, "read the files" );
+			if( body.errors !== undefined || body.data === undefined )
+				throw new Error( `GitHub refused to read the files: ${JSON.stringify( body.errors ).slice( 0, 500 )}` );
+			for( let i = 0; i < batch.length; i++ ) {
+				const blob = body.data.repository[`b${i}`];
+				if( blob === null || blob === undefined )
+					throw new Error( `GitHub did not return the blob ${batch[i]}.` );
+				if( blob.isBinary || blob.text === null )
+					continue;
+				texts.set( batch[i]!, blob.isTruncated ? await this.#readBlob( batch[i]! ) : blob.text );
+			}
+		} ) );
+		const result = new Map<string, string>();
+		for( const file of files ) {
+			const text = texts.get( file.sha );
+			if( text !== undefined )
+				result.set( file.path, text );
+		}
+		return result;
+	}
+
+	async #readBlob( sha: string ): Promise<string> {
+		const blob = await this.#json<{ content: string }>( "GET", `/git/blobs/${sha}`, undefined, "read a large file" );
+		return textFromBase64( blob.content );
+	}
+
+	/**
+	 * [Claude] Makes one commit on top of `parentCommit` with all the changes, through the Git Data API, because the
+	 * Contents API changes only one file per commit.
+	 * The branch is updated without force, so a commit that landed in between makes this fail instead of losing it.
+	 */
+	async commitChanges( parentCommit: string, baseTree: string, changes: TreeChange[], message: string ): Promise<void> {
+		assert( changes.length > 0 );
+		const tree = await this.#json<{ sha: string }>( "POST", "/git/trees", {
+			base_tree: baseTree,
+			tree: changes.map( change => ( { ...change, type: "blob" } ) )
+		}, "build the new tree" );
+		const commit = await this.#json<{ sha: string }>( "POST", "/git/commits", { message, tree: tree.sha, parents: [ parentCommit ] }, "create the commit" );
+		const response = await this.#request( "PATCH", `/git/refs/heads/${encodeURIComponent( this.#branch )}`, { sha: commit.sha, force: false } );
+		if( response.status === 422 )
+			throw new ToolFailure( "The repository changed while the commit was being made. Nothing was changed; try again." );
+		await this.#requireSuccess( response, "update the branch" );
 	}
 
 	/**
@@ -271,7 +354,7 @@ export class GitHubRepository {
 	}
 
 	async #request( method: string, relativePath: string, body?: unknown, accept = "application/vnd.github+json" ): Promise<Response> {
-		const url = relativePath.startsWith( "/search/" )
+		const url = relativePath === "/graphql"
 			? `${apiOrigin}${relativePath}`
 			: `${apiOrigin}/repos/${this.#owner}/${this.#name}${relativePath}`;
 		const init: RequestInit = { method, headers: requestHeaders( this.#token, accept ) };
