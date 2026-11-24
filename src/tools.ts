@@ -7,7 +7,7 @@ import { isNote, planMoves, type Move } from "./links.ts";
 import { isSearchable, maximumMatchCount, searchResult } from "./search.ts";
 import { commitMessageWithTrailer, repositoryPathFromUserPath, textWithInsertion, textWithReplacement } from "./text.ts";
 
-interface ToolResult {
+export interface ToolResult {
 	[key: string]: unknown;
 	content: { type: "text"; text: string }[];
 	isError?: boolean;
@@ -33,7 +33,7 @@ async function guarded( body: () => Promise<ToolResult> ): Promise<ToolResult> {
 }
 
 const repositoryField = z.string().min( 1 ).describe( "The GitHub repository, as owner/name, e.g. " +
-	"\"owner/repository\". The tool works on its default branch." );
+	"\"owner/repository\". The action works on its default branch." );
 const pathField = z.string().describe( "Path of the file, relative to the root of the repository, e.g. \"notes.md\"." );
 const messageField = z.string().describe( "A one-line commit message saying what changed." );
 const defaultCommitCount = 10;
@@ -86,21 +86,42 @@ export async function moveAndCommit( repository: GitHubRepository, moves: Move[]
 	return success( lines.join( "\n" ) );
 }
 
-export function createServer( token: string, fetcher: Fetcher, clientName: string | undefined ): McpServer {
-	const server = new McpServer( { name: "github-mcp", version: "1.0.0" }, {
-		instructions: "Reads and edits text files in the GitHub repositories of the token. " +
-			"Every tool takes the repository as owner/name, and works on its default branch. " +
-			"Every change is a commit. Prefer replace_text and insert_text for small edits; " +
-			"use write_file only to rewrite a whole file, passing the version that read_file returned. " +
-			"search returns every matching line, always up to date. " +
-			"move_file and move_files move files or folders and fix every link to and from them in the same commit; " +
-			"to reorganize, prefer one move_files call over many move_file calls. " +
-			"list_commits and show_commit show what changed when, and by whom. " +
-			"create_repository creates a new repository."
-	} );
+/**
+ * [Claude] Represents one action of the tool `github`: what `list_actions` says about it, the parameters it accepts,
+ * and the code that runs it.
+ */
+export interface Action {
+	name: string;
+	description: string;
+	parameters: z.ZodObject;
+	run( parameters: unknown ): Promise<ToolResult>;
+}
 
-	// [Claude] Keep each opened repository for as long as this server lives, so that its default branch is looked up
-	// once per repository instead of once per tool call.
+function action<S extends z.ZodObject>( name: string, description: string, parameters: S,
+	run: ( parameters: z.infer<S> ) => Promise<ToolResult> ): Action {
+	return { name, description, parameters, run: parameters => run( parameters as z.infer<S> ) };
+}
+
+export const listingActionName = "list_actions";
+
+/**
+ * [Claude] Is the text that `list_actions` returns before the actions themselves.
+ * Unlike the name, description and schema of the tool `github`, this text and the actions can change at any time,
+ * because the client never sees them as part of a tool definition.
+ */
+const listingPreamble = "Call the tool `github` with `action` set to one of the action names below and `parameters` " +
+	"set to an object with the parameters of that action, as described by its JSON schema. " +
+	"Every action that works on files takes the repository as owner/name, and works on its default branch. " +
+	"Every change is a commit. Prefer replace_text and insert_text for small edits; " +
+	"use write_file only to rewrite a whole file, passing the version that read_file returned. " +
+	"search returns every matching line, always up to date. " +
+	"move_file and move_files move files or folders and fix every link to and from them in the same commit; " +
+	"to reorganize, prefer one move_files call over many move_file calls. " +
+	"list_commits and show_commit show what changed when, and by whom.";
+
+export function createActions( token: string, fetcher: Fetcher, clientName: string | undefined ): Action[] {
+	// [Claude] Keep each opened repository for as long as the actions live, so that its default branch is looked up
+	// once per repository instead of once per call.
 	const repositories = new Map<string, Promise<GitHubRepository>>();
 	function open( fullName: string ): Promise<GitHubRepository> {
 		const key = fullName.trim().toLowerCase();
@@ -113,154 +134,6 @@ export function createServer( token: string, fetcher: Fetcher, clientName: strin
 		return repository;
 	}
 
-	server.registerTool( "list_files", {
-		description: "Lists the files and folders directly under a folder of the repository.",
-		inputSchema: z.object( {
-			repository: repositoryField,
-			path: z.string().describe( "Folder path relative to the root of the repository; empty for the root." )
-		} ),
-		annotations: { readOnlyHint: true }
-	}, async ( { repository, path } ) => guarded( async () => {
-		const folder = path.trim() === "" ? "" : repositoryPathFromUserPath( path );
-		const entries = await ( await open( repository ) ).listDirectory( folder );
-		const lines = entries.map( entry => entry.kind === "directory" ? `${entry.path}/` : entry.path );
-		return success( lines.length === 0 ? "(empty)" : lines.join( "\n" ) );
-	} ) );
-
-	server.registerTool( "read_file", {
-		description: "Returns the text of a file, preceded by a line with its version; write_file needs that version.",
-		inputSchema: z.object( { repository: repositoryField, path: pathField } ),
-		annotations: { readOnlyHint: true }
-	}, async ( { repository, path } ) => guarded( async () => {
-		const file = await ( await open( repository ) ).readFile( repositoryPathFromUserPath( path ) );
-		return success( `version: ${file.version}\n\n${file.text}` );
-	} ) );
-
-	server.registerTool( "search", {
-		description: "Finds every line of the text files of the repository that contains a phrase, ignoring case, and " +
-			"returns the lines grouped by file, with line numbers. A space in the phrase also matches \"%20\", so a file " +
-			"name such as \"Team Notes.md\" also finds the Markdown links to that file. It reads the current files, " +
-			`so it sees changes at once; it shows at most ${maximumMatchCount} lines.`,
-		inputSchema: z.object( {
-			repository: repositoryField,
-			phrase: z.string().min( 1 ).describe( "The text to look for, as it appears in the files." ),
-			folder: z.string().optional().describe( "A folder, relative to the root of the repository, to search only the files " +
-				"under it; omit to search the whole repository." )
-		} ),
-		annotations: { readOnlyHint: true }
-	}, async ( { repository, phrase, folder } ) => guarded( async () => {
-		const opened = await open( repository );
-		const folderPath = optionalRepositoryPath( folder );
-		const snapshot = await opened.snapshot();
-		const files = snapshot.files.filter( file => isSearchable( file.path ) &&
-			( folderPath === undefined || file.path.toLowerCase().startsWith( folderPath.toLowerCase() + "/" ) ) );
-		if( folderPath !== undefined && files.length === 0 )
-			return success( `There are no text files under "${folderPath}".` );
-		return success( searchResult( await opened.readTexts( files ), phrase ) );
-	} ) );
-
-	server.registerTool( "list_commits", {
-		description: "Lists the latest commits, newest first, each with its id, date, who made it, its message and the files " +
-			"it added, changed, moved or deleted. Use it to find what changed recently, which file changed last, " +
-			"or the history of a file or folder; the history of a file stops where the file was moved.",
-		inputSchema: z.object( {
-			repository: repositoryField,
-			path: z.string().optional().describe( "A file or folder, relative to the root of the repository, to list only " +
-				"the commits that touched it; omit for all commits." ),
-			count: z.number().int().min( 1 ).max( maximumCommitCount ).optional().describe( "How many commits to list; " +
-				`${defaultCommitCount} if omitted, at most ${maximumCommitCount}.` ),
-			page: z.number().int().min( 1 ).optional().describe( "1, or omitted, for the latest commits; 2 for the ones " +
-				"before those, and so on." )
-		} ),
-		annotations: { readOnlyHint: true }
-	}, async ( { repository, path, count, page } ) => guarded( async () => {
-		const repositoryPath = optionalRepositoryPath( path );
-		const commits = await ( await open( repository ) ).listCommits( repositoryPath ?? "", count ?? defaultCommitCount, page ?? 1 );
-		if( commits.length === 0 )
-			return success( repositoryPath === undefined ? "No commits found." : `No commits found for "${repositoryPath}".` );
-		return success( commitListing( commits ) );
-	} ) );
-
-	server.registerTool( "show_commit", {
-		description: "Shows what exactly changed in one commit: its whole message and the diff of each file it touched. " +
-			"A long result is cut short; pass a path to see the changes of one file only.",
-		inputSchema: z.object( {
-			repository: repositoryField,
-			id: z.string().min( 1 ).describe( "The commit id that list_commits returned, e.g. \"a1b2c3d\"." ),
-			path: z.string().optional().describe( "A file or folder, relative to the root of the repository, to show only " +
-				"its changes; omit for all files." )
-		} ),
-		annotations: { readOnlyHint: true }
-	}, async ( { repository, id, path } ) => guarded( async () => {
-		const commit = await ( await open( repository ) ).readCommit( id.trim() );
-		return success( commitDetail( commit, optionalRepositoryPath( path ) ) );
-	} ) );
-
-	server.registerTool( "create_file", {
-		description: "Creates a new file; fails if the file already exists.",
-		inputSchema: z.object( {
-			repository: repositoryField,
-			path: pathField,
-			text: z.string().describe( "The whole text of the new file." ),
-			message: messageField
-		} )
-	}, async ( { repository, path, text, message } ) => guarded( async () => {
-		const repositoryPath = repositoryPathFromUserPath( path );
-		await ( await open( repository ) ).writeFile( repositoryPath, text, undefined, commitMessageWithTrailer( message, clientName ) );
-		return success( `Created "${repositoryPath}".` );
-	} ) );
-
-	server.registerTool( "replace_text", {
-		description: "Replaces a passage of a file with new text. The passage must occur exactly once in the file.",
-		inputSchema: z.object( {
-			repository: repositoryField,
-			path: pathField,
-			old_text: z.string().min( 1 ).describe( "The passage to replace, quoted exactly as it is in the file." ),
-			new_text: z.string().describe( "The text that takes its place; empty to delete the passage." ),
-			message: messageField
-		} )
-	}, async ( { repository, path, old_text, new_text, message } ) => guarded( async () => {
-		const opened = await open( repository );
-		const file = await opened.readFile( repositoryPathFromUserPath( path ) );
-		const text = textWithReplacement( file.text, file.path, old_text, new_text );
-		await opened.writeFile( file.path, text, file.version, commitMessageWithTrailer( message, clientName ) );
-		return success( `Changed "${file.path}".` );
-	} ) );
-
-	server.registerTool( "insert_text", {
-		description: "Inserts text right after a passage that occurs exactly once in the file, " +
-			"or at the end of the file when no passage is given.",
-		inputSchema: z.object( {
-			repository: repositoryField,
-			path: pathField,
-			after_text: z.string().min( 1 ).optional().describe( "The passage after which to insert, quoted exactly; omit to append." ),
-			text: z.string().min( 1 ).describe( "The text to insert, including any line breaks it needs." ),
-			message: messageField
-		} )
-	}, async ( { repository, path, after_text, text, message } ) => guarded( async () => {
-		const opened = await open( repository );
-		const file = await opened.readFile( repositoryPathFromUserPath( path ) );
-		const newText = textWithInsertion( file.text, file.path, after_text, text );
-		await opened.writeFile( file.path, newText, file.version, commitMessageWithTrailer( message, clientName ) );
-		return success( `Changed "${file.path}".` );
-	} ) );
-
-	server.registerTool( "write_file", {
-		description: "Replaces the whole text of an existing file. " +
-			"Pass the version that read_file returned; if the file changed since, the write fails.",
-		inputSchema: z.object( {
-			repository: repositoryField,
-			path: pathField,
-			text: z.string().describe( "The whole new text of the file." ),
-			version: z.string().min( 1 ).describe( "The version that read_file returned." ),
-			message: messageField
-		} )
-	}, async ( { repository, path, text, version, message } ) => guarded( async () => {
-		const repositoryPath = repositoryPathFromUserPath( path );
-		await ( await open( repository ) ).writeFile( repositoryPath, text, version, commitMessageWithTrailer( message, clientName ) );
-		return success( `Rewrote "${repositoryPath}".` );
-	} ) );
-
 	const linkRules = "Every Markdown link, reference definition, HTML src or href and wiki link in the repository that " +
 		"points to a moved file or folder is changed to point to its new place, and so is every relative link inside the " +
 		"moved notes, all in the same commit. Before committing, it checks that every affected link still reaches the same " +
@@ -270,55 +143,256 @@ export function createServer( token: string, fetcher: Fetcher, clientName: strin
 	const toField = z.string().describe( "Its new path, relative to the root of the repository; for a folder, the new path " +
 		"of the folder itself." );
 
-	server.registerTool( "move_file", {
-		description: `Renames or moves one file or folder. ${linkRules}`,
-		inputSchema: z.object( { repository: repositoryField, from_path: fromField, to_path: toField, message: messageField } )
-	}, async ( { repository, from_path, to_path, message } ) => guarded( async () => {
-		const moves = [ { from: repositoryPathFromUserPath( from_path ), to: repositoryPathFromUserPath( to_path ) } ];
-		return await moveAndCommit( await open( repository ), moves, commitMessageWithTrailer( message, clientName ) );
-	} ) );
+	return [
+		action( "list_files", "Lists the files and folders directly under a folder of the repository.",
+			z.object( {
+				repository: repositoryField,
+				path: z.string().describe( "Folder path relative to the root of the repository; empty for the root." )
+			} ),
+			async ( { repository, path } ) => {
+				const folder = path.trim() === "" ? "" : repositoryPathFromUserPath( path );
+				const entries = await ( await open( repository ) ).listDirectory( folder );
+				const lines = entries.map( entry => entry.kind === "directory" ? `${entry.path}/` : entry.path );
+				return success( lines.length === 0 ? "(empty)" : lines.join( "\n" ) );
+			} ),
 
-	server.registerTool( "move_files", {
-		description: "Renames or moves several files or folders in one commit, as if all moved at the same moment, so two " +
-			`files can even swap places. ${linkRules} Use it instead of many move_file calls.`,
+		action( "read_file", "Returns the text of a file, preceded by a line with its version; write_file needs that version.",
+			z.object( { repository: repositoryField, path: pathField } ),
+			async ( { repository, path } ) => {
+				const file = await ( await open( repository ) ).readFile( repositoryPathFromUserPath( path ) );
+				return success( `version: ${file.version}\n\n${file.text}` );
+			} ),
+
+		action( "search", "Finds every line of the text files of the repository that contains a phrase, ignoring case, and " +
+			"returns the lines grouped by file, with line numbers. A space in the phrase also matches \"%20\", so a file " +
+			"name such as \"Team Notes.md\" also finds the Markdown links to that file. It reads the current files, " +
+			`so it sees changes at once; it shows at most ${maximumMatchCount} lines.`,
+			z.object( {
+				repository: repositoryField,
+				phrase: z.string().min( 1 ).describe( "The text to look for, as it appears in the files." ),
+				folder: z.string().optional().describe( "A folder, relative to the root of the repository, to search only the files " +
+					"under it; omit to search the whole repository." )
+			} ),
+			async ( { repository, phrase, folder } ) => {
+				const opened = await open( repository );
+				const folderPath = optionalRepositoryPath( folder );
+				const snapshot = await opened.snapshot();
+				const files = snapshot.files.filter( file => isSearchable( file.path ) &&
+					( folderPath === undefined || file.path.toLowerCase().startsWith( folderPath.toLowerCase() + "/" ) ) );
+				if( folderPath !== undefined && files.length === 0 )
+					return success( `There are no text files under "${folderPath}".` );
+				return success( searchResult( await opened.readTexts( files ), phrase ) );
+			} ),
+
+		action( "list_commits", "Lists the latest commits, newest first, each with its id, date, who made it, its message and " +
+			"the files it added, changed, moved or deleted. Use it to find what changed recently, which file changed last, " +
+			"or the history of a file or folder; the history of a file stops where the file was moved.",
+			z.object( {
+				repository: repositoryField,
+				path: z.string().optional().describe( "A file or folder, relative to the root of the repository, to list only " +
+					"the commits that touched it; omit for all commits." ),
+				count: z.number().int().min( 1 ).max( maximumCommitCount ).optional().describe( "How many commits to list; " +
+					`${defaultCommitCount} if omitted, at most ${maximumCommitCount}.` ),
+				page: z.number().int().min( 1 ).optional().describe( "1, or omitted, for the latest commits; 2 for the ones " +
+					"before those, and so on." )
+			} ),
+			async ( { repository, path, count, page } ) => {
+				const repositoryPath = optionalRepositoryPath( path );
+				const commits = await ( await open( repository ) ).listCommits( repositoryPath ?? "", count ?? defaultCommitCount, page ?? 1 );
+				if( commits.length === 0 )
+					return success( repositoryPath === undefined ? "No commits found." : `No commits found for "${repositoryPath}".` );
+				return success( commitListing( commits ) );
+			} ),
+
+		action( "show_commit", "Shows what exactly changed in one commit: its whole message and the diff of each file it " +
+			"touched. A long result is cut short; pass a path to see the changes of one file only.",
+			z.object( {
+				repository: repositoryField,
+				id: z.string().min( 1 ).describe( "The commit id that list_commits returned, e.g. \"a1b2c3d\"." ),
+				path: z.string().optional().describe( "A file or folder, relative to the root of the repository, to show only " +
+					"its changes; omit for all files." )
+			} ),
+			async ( { repository, id, path } ) => {
+				const commit = await ( await open( repository ) ).readCommit( id.trim() );
+				return success( commitDetail( commit, optionalRepositoryPath( path ) ) );
+			} ),
+
+		action( "create_file", "Creates a new file; fails if the file already exists.",
+			z.object( {
+				repository: repositoryField,
+				path: pathField,
+				text: z.string().describe( "The whole text of the new file." ),
+				message: messageField
+			} ),
+			async ( { repository, path, text, message } ) => {
+				const repositoryPath = repositoryPathFromUserPath( path );
+				await ( await open( repository ) ).writeFile( repositoryPath, text, undefined, commitMessageWithTrailer( message, clientName ) );
+				return success( `Created "${repositoryPath}".` );
+			} ),
+
+		action( "replace_text", "Replaces a passage of a file with new text. The passage must occur exactly once in the file.",
+			z.object( {
+				repository: repositoryField,
+				path: pathField,
+				old_text: z.string().min( 1 ).describe( "The passage to replace, quoted exactly as it is in the file." ),
+				new_text: z.string().describe( "The text that takes its place; empty to delete the passage." ),
+				message: messageField
+			} ),
+			async ( { repository, path, old_text, new_text, message } ) => {
+				const opened = await open( repository );
+				const file = await opened.readFile( repositoryPathFromUserPath( path ) );
+				const text = textWithReplacement( file.text, file.path, old_text, new_text );
+				await opened.writeFile( file.path, text, file.version, commitMessageWithTrailer( message, clientName ) );
+				return success( `Changed "${file.path}".` );
+			} ),
+
+		action( "insert_text", "Inserts text right after a passage that occurs exactly once in the file, " +
+			"or at the end of the file when no passage is given.",
+			z.object( {
+				repository: repositoryField,
+				path: pathField,
+				after_text: z.string().min( 1 ).optional().describe( "The passage after which to insert, quoted exactly; omit to append." ),
+				text: z.string().min( 1 ).describe( "The text to insert, including any line breaks it needs." ),
+				message: messageField
+			} ),
+			async ( { repository, path, after_text, text, message } ) => {
+				const opened = await open( repository );
+				const file = await opened.readFile( repositoryPathFromUserPath( path ) );
+				const newText = textWithInsertion( file.text, file.path, after_text, text );
+				await opened.writeFile( file.path, newText, file.version, commitMessageWithTrailer( message, clientName ) );
+				return success( `Changed "${file.path}".` );
+			} ),
+
+		action( "write_file", "Replaces the whole text of an existing file. " +
+			"Pass the version that read_file returned; if the file changed since, the write fails.",
+			z.object( {
+				repository: repositoryField,
+				path: pathField,
+				text: z.string().describe( "The whole new text of the file." ),
+				version: z.string().min( 1 ).describe( "The version that read_file returned." ),
+				message: messageField
+			} ),
+			async ( { repository, path, text, version, message } ) => {
+				const repositoryPath = repositoryPathFromUserPath( path );
+				await ( await open( repository ) ).writeFile( repositoryPath, text, version, commitMessageWithTrailer( message, clientName ) );
+				return success( `Rewrote "${repositoryPath}".` );
+			} ),
+
+		action( "move_file", `Renames or moves one file or folder. ${linkRules}`,
+			z.object( { repository: repositoryField, from_path: fromField, to_path: toField, message: messageField } ),
+			async ( { repository, from_path, to_path, message } ) => {
+				const moves = [ { from: repositoryPathFromUserPath( from_path ), to: repositoryPathFromUserPath( to_path ) } ];
+				return await moveAndCommit( await open( repository ), moves, commitMessageWithTrailer( message, clientName ) );
+			} ),
+
+		action( "move_files", "Renames or moves several files or folders in one commit, as if all moved at the same moment, so " +
+			`two files can even swap places. ${linkRules} Use it instead of many move_file calls.`,
+			z.object( {
+				repository: repositoryField,
+				moves: z.array( z.object( { from_path: fromField, to_path: toField } ) ).min( 1 ).max( maximumMoveCount )
+					.describe( `The moves, at most ${maximumMoveCount}; no file or folder may be moved twice.` ),
+				message: messageField
+			} ),
+			async ( { repository, moves, message } ) => {
+				const checked = moves.map( move => ( { from: repositoryPathFromUserPath( move.from_path ), to: repositoryPathFromUserPath( move.to_path ) } ) );
+				return await moveAndCommit( await open( repository ), checked, commitMessageWithTrailer( message, clientName ) );
+			} ),
+
+		action( "delete_file", "Deletes a file. The deletion is a commit, so it can be undone from the git history.",
+			z.object( { repository: repositoryField, path: pathField, message: messageField } ),
+			async ( { repository, path, message } ) => {
+				const opened = await open( repository );
+				const file = await opened.readFile( repositoryPathFromUserPath( path ) );
+				await opened.deleteFile( file.path, file.version, commitMessageWithTrailer( message, clientName ) );
+				return success( `Deleted "${file.path}".` );
+			} ),
+
+		// [Claude] Offer no action that deletes a repository, by design; the git history cannot undo that.
+		action( "create_repository", "Creates a new repository in the GitHub account of the token, with a README as its first " +
+			"commit, so that the other actions can work on it at once. Fails if a repository with that name already exists.",
+			z.object( {
+				name: z.string().min( 1 ).describe( "The name of the new repository, without the owner, e.g. \"my-project\"; " +
+					"letters, digits, \".\", \"-\" and \"_\" only." ),
+				description: z.string().optional().describe( "A short description of the repository, shown on GitHub." ),
+				private: z.boolean().optional().describe( "Whether only the owner can see the repository; true if omitted. " +
+					"Pass false only when the user asked for a public repository." )
+			} ),
+			async ( { name, description, private: isPrivate } ) => {
+				const created = await createRepository( token, name, description, isPrivate ?? true, fetcher );
+				return success( `Created the ${created.isPrivate ? "private" : "public"} repository "${created.fullName}", ` +
+					`default branch "${created.defaultBranch}".` );
+			} )
+	];
+}
+
+function parametersSchemaText( parameters: z.ZodObject ): string {
+	const { properties, required } = z.toJSONSchema( parameters ) as { properties?: unknown; required?: unknown };
+	return JSON.stringify( required === undefined ? { properties } : { properties, required } );
+}
+
+export function actionListing( actions: Action[] ): string {
+	const sections = actions.map( action => `## ${action.name}\n\n${action.description}\n\nParameters: ` +
+		parametersSchemaText( action.parameters ) );
+	return [ listingPreamble, ...sections ].join( "\n\n" );
+}
+
+/**
+ * [Claude] Runs the action that a call of the tool `github` names, after checking its parameters against the schema
+ * of the action.
+ * Parameters given as a JSON string are accepted too, because models sometimes encode a nested object that way.
+ */
+export async function dispatch( actions: Action[], name: string, parameters: unknown ): Promise<ToolResult> {
+	return guarded( async () => {
+		const trimmedName = name.trim();
+		if( trimmedName === listingActionName )
+			return success( actionListing( actions ) );
+		const found = actions.find( action => action.name === trimmedName );
+		if( found === undefined )
+			throw new ToolFailure( `There is no action "${trimmedName}". The actions are: ${listingActionName}, ` +
+				`${actions.map( action => action.name ).join( ", " )}. Call "${listingActionName}" to see their parameters.` );
+		let given = parameters ?? {};
+		if( typeof given === "string" ) {
+			try {
+				given = JSON.parse( given );
+			} catch {
+				throw new ToolFailure( `The parameters of "${found.name}" must be an object, not a string that is not JSON.` );
+			}
+		}
+		const parsed = found.parameters.strict().safeParse( given );
+		if( !parsed.success )
+			throw new ToolFailure( `Wrong parameters for "${found.name}":\n${z.prettifyError( parsed.error )}\n\n` +
+				`Its parameters: ${parametersSchemaText( found.parameters )}` );
+		return await found.run( parsed.data );
+	} );
+}
+
+/**
+ * [Claude] Is the name of the only tool that the server offers.
+ * The Claude app resets the "always allow" permission of a tool whenever its definition changes, so the name,
+ * description and schema of the tool, and the instructions of the server, are fixed text that must never change;
+ * actions are added and changed behind the tool, in `createActions`.
+ */
+export const toolName = "github";
+
+const serverInstructions = "Gives access to the GitHub repositories of the token through one tool, `github`. " +
+	`Before the first other use of the tool in a conversation, call it with action "${listingActionName}", which ` +
+	"describes every action and its parameters; then call it with the name of an action and the parameters of that action.";
+
+const toolDescription = "Works with the GitHub repositories of the token: reads, searches and edits their files, moves and " +
+	"deletes files, shows their history, and more. " +
+	`Call it with action "${listingActionName}" first in every conversation, to learn the actions and their parameters; ` +
+	"then call it with action set to the name of an action and parameters set to the parameters of that action.";
+
+export function createServer( token: string, fetcher: Fetcher, clientName: string | undefined ): McpServer {
+	const server = new McpServer( { name: "github-mcp", version: "1.0.0" }, { instructions: serverInstructions } );
+	const actions = createActions( token, fetcher, clientName );
+	server.registerTool( toolName, {
+		description: toolDescription,
 		inputSchema: z.object( {
-			repository: repositoryField,
-			moves: z.array( z.object( { from_path: fromField, to_path: toField } ) ).min( 1 ).max( maximumMoveCount )
-				.describe( `The moves, at most ${maximumMoveCount}; no file or folder may be moved twice.` ),
-			message: messageField
+			action: z.string().min( 1 ).describe( `The name of the action, e.g. "${listingActionName}" or "read_file".` ),
+			parameters: z.union( [ z.record( z.string(), z.unknown() ), z.string() ] ).optional().describe( "The parameters of " +
+				`the action, as an object, as "${listingActionName}" describes them; omit for "${listingActionName}".` )
 		} )
-	}, async ( { repository, moves, message } ) => guarded( async () => {
-		const checked = moves.map( move => ( { from: repositoryPathFromUserPath( move.from_path ), to: repositoryPathFromUserPath( move.to_path ) } ) );
-		return await moveAndCommit( await open( repository ), checked, commitMessageWithTrailer( message, clientName ) );
-	} ) );
-
-	server.registerTool( "delete_file", {
-		description: "Deletes a file. The deletion is a commit, so it can be undone from the git history.",
-		inputSchema: z.object( { repository: repositoryField, path: pathField, message: messageField } ),
-		annotations: { destructiveHint: true }
-	}, async ( { repository, path, message } ) => guarded( async () => {
-		const opened = await open( repository );
-		const file = await opened.readFile( repositoryPathFromUserPath( path ) );
-		await opened.deleteFile( file.path, file.version, commitMessageWithTrailer( message, clientName ) );
-		return success( `Deleted "${file.path}".` );
-	} ) );
-
-	// [Claude] Offer no tool that deletes a repository, by design; the git history cannot undo that.
-	server.registerTool( "create_repository", {
-		description: "Creates a new repository in the GitHub account of the token, with a README as its first commit, so " +
-			"that the other tools can work on it at once. Fails if a repository with that name already exists.",
-		inputSchema: z.object( {
-			name: z.string().min( 1 ).describe( "The name of the new repository, without the owner, e.g. \"my-project\"; " +
-				"letters, digits, \".\", \"-\" and \"_\" only." ),
-			description: z.string().optional().describe( "A short description of the repository, shown on GitHub." ),
-			private: z.boolean().optional().describe( "Whether only the owner can see the repository; true if omitted. " +
-				"Pass false only when the user asked for a public repository." )
-		} )
-	}, async ( { name, description, private: isPrivate } ) => guarded( async () => {
-		const created = await createRepository( token, name, description, isPrivate ?? true, fetcher );
-		return success( `Created the ${created.isPrivate ? "private" : "public"} repository "${created.fullName}", ` +
-			`default branch "${created.defaultBranch}".` );
-	} ) );
-
+	}, async ( { action, parameters } ) => dispatch( actions, action, parameters ) );
 	return server;
 }

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { GitHubRepository, type Fetcher } from "../src/github.ts";
-import { moveAndCommit } from "../src/tools.ts";
+import { createActions, dispatch, moveAndCommit } from "../src/tools.ts";
 
 function json( body: unknown ): Response {
 	return new Response( JSON.stringify( body ), { status: 200, headers: { "Content-Type": "application/json" } } );
@@ -41,5 +41,55 @@ describe( "moveAndCommit", () => {
 		] ) );
 		expect( tree ).toHaveLength( 3 );
 		expect( result.content[0]?.text ).toContain( "Moved 2 files in one commit, and changed 4 links in 3 notes." );
+	} );
+} );
+
+describe( "dispatch", () => {
+	function fileFetcher(): Fetcher {
+		const responses = [
+			json( { default_branch: "master" } ),
+			json( { type: "file", encoding: "base64", content: btoa( "hello" ), sha: "v1" } )
+		];
+		return async () => responses.shift()!;
+	}
+	const noFetcher: Fetcher = async () => { throw new Error( "unexpected request" ); };
+
+	test( "list_actions describes every action with its parameters", async () => {
+		const actions = createActions( "token", noFetcher, undefined );
+		const result = await dispatch( actions, "list_actions", undefined );
+		const text = result.content[0]!.text;
+		for( const action of actions )
+			expect( text ).toContain( `## ${action.name}\n` );
+		expect( text ).toContain( "\"old_text\"" );
+		expect( text ).toContain( "\"required\"" );
+	} );
+
+	test( "runs an action with its parameters", async () => {
+		const result = await dispatch( createActions( "token", fileFetcher(), undefined ), "read_file",
+			{ repository: "owner/repository", path: "a.md" } );
+		expect( result.isError ).toBeUndefined();
+		expect( result.content[0]?.text ).toBe( "version: v1\n\nhello" );
+	} );
+
+	test( "accepts parameters given as a JSON string", async () => {
+		const result = await dispatch( createActions( "token", fileFetcher(), undefined ), "read_file",
+			JSON.stringify( { repository: "owner/repository", path: "a.md" } ) );
+		expect( result.content[0]?.text ).toBe( "version: v1\n\nhello" );
+	} );
+
+	test( "names the actions when the action is unknown", async () => {
+		const result = await dispatch( createActions( "token", noFetcher, undefined ), "read", {} );
+		expect( result.isError ).toBe( true );
+		expect( result.content[0]?.text ).toContain( "There is no action \"read\"" );
+		expect( result.content[0]?.text ).toContain( "read_file" );
+	} );
+
+	test( "refuses missing and unknown parameters, and shows the right ones", async () => {
+		const result = await dispatch( createActions( "token", noFetcher, undefined ), "read_file",
+			{ repository: "owner/repository", file: "a.md" } );
+		expect( result.isError ).toBe( true );
+		expect( result.content[0]?.text ).toContain( "Wrong parameters for \"read_file\"" );
+		expect( result.content[0]?.text ).toContain( "path" );
+		expect( result.content[0]?.text ).toContain( "file" );
 	} );
 } );
