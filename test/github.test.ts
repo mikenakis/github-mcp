@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { ToolFailure } from "../src/failure.ts";
-import { GitHubRepository, type Fetcher } from "../src/github.ts";
+import { createRepository, GitHubRepository, type Fetcher } from "../src/github.ts";
 
 interface RecordedRequest {
 	url: string;
@@ -202,6 +202,35 @@ describe( "GitHubRepository", () => {
 	test( "reports a repository that does not exist or cannot be reached", async () => {
 		const { fetcher } = scriptedFetcher( [ json( 404, { message: "Not Found" } ) ] );
 		await expect( GitHubRepository.open( "token", "owner/nope", fetcher ) ).rejects.toThrow( /no access to it/ );
+	} );
+
+	test( "creates a private repository with a first commit", async () => {
+		const { fetcher, requests } = scriptedFetcher( [ json( 201, { full_name: "owner/new-thing", default_branch: "master", private: true } ) ] );
+		const created = await createRepository( "token", " new-thing ", "A thing", true, fetcher );
+		expect( created ).toEqual( { fullName: "owner/new-thing", defaultBranch: "master", isPrivate: true } );
+		expect( requests[0] ).toEqual( {
+			url: "https://api.github.com/user/repos",
+			method: "POST",
+			body: { name: "new-thing", private: true, auto_init: true, description: "A thing" }
+		} );
+	} );
+
+	test( "refuses a repository name that GitHub would not accept, without asking GitHub", async () => {
+		for( const name of [ "a/b", "..", "has space", "" ] ) {
+			const { fetcher, requests } = scriptedFetcher( [] );
+			await expect( createRepository( "token", name, undefined, true, fetcher ) ).rejects.toThrow( /not a valid repository name/ );
+			expect( requests ).toEqual( [] );
+		}
+	} );
+
+	test( "reports a repository name that is taken", async () => {
+		const { fetcher } = scriptedFetcher( [ json( 422, { message: "name already exists on this account" } ) ] );
+		await expect( createRepository( "token", "vault", undefined, true, fetcher ) ).rejects.toThrow( /already exists/ );
+	} );
+
+	test( "reports a token without the Administration permission", async () => {
+		const { fetcher } = scriptedFetcher( [ json( 403, { message: "Resource not accessible by personal access token" } ) ] );
+		await expect( createRepository( "token", "vault", undefined, true, fetcher ) ).rejects.toThrow( /Administration/ );
 	} );
 
 	test( "fails a GitHub error loudly", async () => {

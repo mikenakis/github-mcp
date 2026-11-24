@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod";
 import { ToolFailure } from "./failure.ts";
-import { GitHubRepository, maximumCommitCount, type Fetcher, type TreeChange } from "./github.ts";
+import { createRepository, GitHubRepository, maximumCommitCount, type Fetcher, type TreeChange } from "./github.ts";
 import { commitDetail, commitListing } from "./history.ts";
 import { isNote, planMoves, type Move } from "./links.ts";
 import { isSearchable, maximumMatchCount, searchResult } from "./search.ts";
@@ -95,7 +95,8 @@ export function createServer( token: string, fetcher: Fetcher, clientName: strin
 			"search returns every matching line, always up to date. " +
 			"move_file and move_files move files or folders and fix every link to and from them in the same commit; " +
 			"to reorganize, prefer one move_files call over many move_file calls. " +
-			"list_commits and show_commit show what changed when, and by whom."
+			"list_commits and show_commit show what changed when, and by whom. " +
+			"create_repository creates a new repository."
 	} );
 
 	// [Claude] Keep each opened repository for as long as this server lives, so that its default branch is looked up
@@ -300,6 +301,23 @@ export function createServer( token: string, fetcher: Fetcher, clientName: strin
 		const file = await opened.readFile( repositoryPathFromUserPath( path ) );
 		await opened.deleteFile( file.path, file.version, commitMessageWithTrailer( message, clientName ) );
 		return success( `Deleted "${file.path}".` );
+	} ) );
+
+	// [Claude] Offer no tool that deletes a repository, by design; the git history cannot undo that.
+	server.registerTool( "create_repository", {
+		description: "Creates a new repository in the GitHub account of the token, with a README as its first commit, so " +
+			"that the other tools can work on it at once. Fails if a repository with that name already exists.",
+		inputSchema: z.object( {
+			name: z.string().min( 1 ).describe( "The name of the new repository, without the owner, e.g. \"my-project\"; " +
+				"letters, digits, \".\", \"-\" and \"_\" only." ),
+			description: z.string().optional().describe( "A short description of the repository, shown on GitHub." ),
+			private: z.boolean().optional().describe( "Whether only the owner can see the repository; true if omitted. " +
+				"Pass false only when the user asked for a public repository." )
+		} )
+	}, async ( { name, description, private: isPrivate } ) => guarded( async () => {
+		const created = await createRepository( token, name, description, isPrivate ?? true, fetcher );
+		return success( `Created the ${created.isPrivate ? "private" : "public"} repository "${created.fullName}", ` +
+			`default branch "${created.defaultBranch}".` );
 	} ) );
 
 	return server;

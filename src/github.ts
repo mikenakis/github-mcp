@@ -127,6 +127,44 @@ function encodedPath( path: string ): string {
 	return path.split( "/" ).map( encodeURIComponent ).join( "/" );
 }
 
+const repositoryShortNamePattern = /^[A-Za-z0-9._-]+$/;
+
+export interface CreatedRepository {
+	fullName: string;
+	defaultBranch: string;
+	isPrivate: boolean;
+}
+
+/**
+ * [Claude] Creates a repository owned by the account of the token, with a README as its first commit, so that it has a
+ * default branch for the other tools to work on.
+ * GitHub answers 403 when the token lacks the Administration permission, so the failure names that permission.
+ */
+export async function createRepository( token: string, name: string, description: string | undefined, isPrivate: boolean,
+	fetcher: Fetcher ): Promise<CreatedRepository> {
+	const trimmed = name.trim();
+	if( !repositoryShortNamePattern.test( trimmed ) || trimmed === "." || trimmed === ".." )
+		throw new ToolFailure( `"${name}" is not a valid repository name; use only letters, digits, ".", "-" and "_".` );
+	const body: Record<string, unknown> = { name: trimmed, private: isPrivate, auto_init: true };
+	if( description !== undefined && description.trim() !== "" )
+		body["description"] = description.trim();
+	const response = await fetcher( `${apiOrigin}/user/repos`, {
+		method: "POST",
+		headers: requestHeaders( token, "application/vnd.github+json" ),
+		body: JSON.stringify( body )
+	} );
+	if( response.status === 422 )
+		throw new ToolFailure( `GitHub refused to create the repository "${trimmed}", probably because one with that name ` +
+			`already exists: ${( await response.text() ).slice( 0, 500 )}` );
+	if( response.status === 403 )
+		throw new ToolFailure( "GitHub refused to create the repository: the token of this server lacks the Administration " +
+			"(read and write) permission." );
+	if( !response.ok )
+		throw new Error( `GitHub refused to create the repository "${trimmed}": HTTP ${response.status} ${( await response.text() ).slice( 0, 500 )}` );
+	const created = await response.json() as { full_name: string; default_branch: string; private: boolean };
+	return { fullName: created.full_name, defaultBranch: created.default_branch, isPrivate: created.private };
+}
+
 /**
  * [Claude] Reads and writes the files of one GitHub repository on one branch, through the GitHub REST API.
  * Every write is one commit, authored by the owner of the token.
