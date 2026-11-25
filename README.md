@@ -18,6 +18,14 @@ from GitHub, fetches only the blobs that the cache lacks, and drops the cached b
 writes of the server hand their new blobs to the cache. A blob SHA names one exact content, so the cache never goes
 stale.
 
+The actions whose names start with `test_` (`src/long-call-test.ts`) are a temporary test for the Claude Bridge, added
+2026-11-25: whether one tool call from voice Claude can stay open for many minutes and still deliver its result, and
+whether the user can keep talking while it waits. `test_wait_quietly` and `test_wait_with_heartbeats` hold the call open
+(the second sends a progress notification every 10 s, when the client gives a progress token), `test_mark` writes a
+note at once, and `test_log` shows the log, kept in the Durable Object `LongCallTestLogObject`, with an entry every
+10 s while a wait runs. When the test is over, the actions, the Durable Object and its binding go, with a migration
+that deletes the class.
+
 Designation: claude-first. Claude commits and pushes changes here without asking.
 
 | Command | What it does |

@@ -20,10 +20,16 @@
 	// [Claude] Each repository gets one RepositoryCache, which keeps copies of its blobs in SQLite storage, the only
 	// storage that Durable Objects may use on the Workers Free plan.
 	"durable_objects": {
-		"bindings": [ { "name": "REPOSITORY_CACHE", "class_name": "RepositoryCache" } ]
+		"bindings": [
+			{ "name": "REPOSITORY_CACHE", "class_name": "RepositoryCache" },
+			// [Claude] The log of the temporary long-call test (`src/long-call-test.ts`).
+			{ "name": "LONG_CALL_TEST_LOG", "class_name": "LongCallTestLogObject" }
+		]
 	},
 	"migrations": [
-		{ "tag": "v1", "new_sqlite_classes": [ "RepositoryCache" ] }
+		{ "tag": "v1", "new_sqlite_classes": [ "RepositoryCache" ] },
+		// [Claude] Removing the long-call test takes a migration with "deleted_classes": [ "LongCallTestLogObject" ].
+		{ "tag": "v2", "new_sqlite_classes": [ "LongCallTestLogObject" ] }
 	],
 	"vars": {
 		"ALLOWED_GITHUB_LOGIN": "owner"
