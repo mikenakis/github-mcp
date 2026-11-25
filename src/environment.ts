@@ -1,5 +1,4 @@
 import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
-import type { LongCallTestLogObject } from "./long-call-test-log.ts";
 import type { RepositoryCache } from "./repository-cache.ts";
 
 /**
@@ -12,7 +11,6 @@ export interface Environment {
 	OAUTH_KV: KVNamespace;
 	OAUTH_PROVIDER: OAuthHelpers;
 	REPOSITORY_CACHE: DurableObjectNamespace<RepositoryCache>;
-	LONG_CALL_TEST_LOG: DurableObjectNamespace<LongCallTestLogObject>;
 	ALLOWED_GITHUB_LOGIN: string;
 	GITHUB_TOKEN: string;
 	GITHUB_OAUTH_CLIENT_ID: string;

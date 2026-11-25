@@ -5,8 +5,6 @@ import { conditionsProblem, conditionTests } from "./front-matter.ts";
 import { createRepository, gitBlobSha, GitHubRepository, maximumCommitCount, type Fetcher, type TreeChange } from "./github.ts";
 import { commitDetail, commitListing } from "./history.ts";
 import { isNote, planMoves, type Move } from "./links.ts";
-import { longCallLogText, longCallMark, longCallWait, markParameters, memoryLongCallTestLog, waitParameters,
-	type CallContext, type LongCallTestLog } from "./long-call-test.ts";
 import { localQueryService, type NewBlob, type QueryRequest, type QueryService } from "./queries.ts";
 import { isSearchable, maximumMatchCount } from "./search.ts";
 import { commitMessageWithTrailer, repositoryPathFromUserPath, textWithInsertion, textWithReplacement } from "./text.ts";
@@ -101,12 +99,12 @@ export interface Action {
 	name: string;
 	description: string;
 	parameters: z.ZodObject;
-	run( parameters: unknown, context: CallContext ): Promise<ToolResult>;
+	run( parameters: unknown ): Promise<ToolResult>;
 }
 
 function action<S extends z.ZodObject>( name: string, description: string, parameters: S,
-	run: ( parameters: z.infer<S>, context: CallContext ) => Promise<ToolResult> ): Action {
-	return { name, description, parameters, run: ( parameters, context ) => run( parameters as z.infer<S>, context ) };
+	run: ( parameters: z.infer<S> ) => Promise<ToolResult> ): Action {
+	return { name, description, parameters, run: parameters => run( parameters as z.infer<S> ) };
 }
 
 export const listingActionName = "list_actions";
@@ -127,13 +125,10 @@ const listingPreamble = "Call the tool `github` with `action` set to one of the 
 	"tasks whose assignee is John Smith, without the tag #errands); prefer it to searching an index for such questions. " +
 	"move_file and move_files move files or folders and fix every link to and from them in the same commit; " +
 	"to reorganize, prefer one move_files call over many move_file calls. " +
-	"list_commits and show_commit show what changed when, and by whom. " +
-	"The actions whose names start with test_ belong to a temporary test of long tool calls; use them only when " +
-	"the user asks for that test. While a test wait runs, answer the user normally if they talk to you.";
+	"list_commits and show_commit show what changed when, and by whom.";
 
 export function createActions( token: string, fetcher: Fetcher, clientName: string | undefined,
-	queries: QueryService = localQueryService( token, fetcher ),
-	testLog: LongCallTestLog = memoryLongCallTestLog() ): Action[] {
+	queries: QueryService = localQueryService( token, fetcher ) ): Action[] {
 	// [Claude] Keep each opened repository for as long as the actions live, so that its default branch is looked up
 	// once per repository instead of once per call.
 	const repositories = new Map<string, Promise<GitHubRepository>>();
@@ -404,27 +399,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 				const created = await createRepository( token, name, description, isPrivate ?? true, fetcher );
 				return success( `Created the ${created.isPrivate ? "private" : "public"} repository "${created.fullName}", ` +
 					`default branch "${created.defaultBranch}".` );
-			} ),
-
-		action( "test_wait_quietly", "Test of long tool calls, only when the user asks for it. Holds the call open for the " +
-			"given minutes without sending anything, then returns.",
-			waitParameters,
-			async ( { minutes }, context ) => success( await longCallWait( testLog, false, minutes, context ) ) ),
-
-		action( "test_wait_with_heartbeats", "Test of long tool calls, only when the user asks for it. Like " +
-			"test_wait_quietly, but sends a progress notification every 10 seconds while it waits.",
-			waitParameters,
-			async ( { minutes }, context ) => success( await longCallWait( testLog, true, minutes, context ) ) ),
-
-		action( "test_mark", "Test of long tool calls. Writes a note into the test log and returns at once; call it when " +
-			"the user asks to mark something, also while a test wait is still running.",
-			markParameters,
-			async ( { note } ) => success( await longCallMark( testLog, note ) ) ),
-
-		action( "test_log", "Test of long tool calls. Returns the test log of the last three hours: when each test wait " +
-			"started, kept waiting and returned, and the marks.",
-			z.object( {} ),
-			async () => success( await longCallLogText( testLog ) ) )
+			} )
 	];
 }
 
@@ -444,8 +419,7 @@ export function actionListing( actions: Action[] ): string {
  * of the action.
  * Parameters given as a JSON string are accepted too, because models sometimes encode a nested object that way.
  */
-export async function dispatch( actions: Action[], name: string, parameters: unknown,
-	context: CallContext = {} ): Promise<ToolResult> {
+export async function dispatch( actions: Action[], name: string, parameters: unknown ): Promise<ToolResult> {
 	return guarded( async () => {
 		const trimmedName = name.trim();
 		if( trimmedName === listingActionName )
@@ -466,7 +440,7 @@ export async function dispatch( actions: Action[], name: string, parameters: unk
 		if( !parsed.success )
 			throw new ToolFailure( `Wrong parameters for "${found.name}":\n${z.prettifyError( parsed.error )}\n\n` +
 				`Its parameters: ${parametersSchemaText( found.parameters )}` );
-		return await found.run( parsed.data, context );
+		return await found.run( parsed.data );
 	} );
 }
 
@@ -488,9 +462,9 @@ const toolDescription = "Works with the GitHub repositories of the token: reads,
 	"then call it with action set to the name of an action and parameters set to the parameters of that action.";
 
 export function createServer( token: string, fetcher: Fetcher, clientName: string | undefined,
-	queries: QueryService, testLog: LongCallTestLog ): McpServer {
+	queries: QueryService ): McpServer {
 	const server = new McpServer( { name: "github-mcp", version: "1.0.0" }, { instructions: serverInstructions } );
-	const actions = createActions( token, fetcher, clientName, queries, testLog );
+	const actions = createActions( token, fetcher, clientName, queries );
 	server.registerTool( toolName, {
 		description: toolDescription,
 		inputSchema: z.object( {
@@ -498,16 +472,6 @@ export function createServer( token: string, fetcher: Fetcher, clientName: strin
 			parameters: z.union( [ z.record( z.string(), z.unknown() ), z.string() ] ).optional().describe( "The parameters of " +
 				`the action, as an object, as "${listingActionName}" describes them; omit for "${listingActionName}".` )
 		} )
-	}, async ( { action, parameters }, context ) => {
-		// [Claude] Offer progress notifications only when the client asked for them with a progress token, because
-		// the protocol lets a server send them only then.
-		const progressToken = context.mcpReq._meta?.progressToken;
-		return await dispatch( actions, action, parameters, {
-			signal: context.mcpReq.signal,
-			progress: progressToken === undefined ? undefined : ( progress, total, message ) => context.mcpReq.notify( {
-				method: "notifications/progress", params: { progressToken, progress, total, message }
-			} )
-		} );
-	} );
+	}, async ( { action, parameters } ) => dispatch( actions, action, parameters ) );
 	return server;
 }

@@ -6,7 +6,6 @@ import { repositoryKey, type QueryService } from "./queries.ts";
 import { createServer } from "./tools.ts";
 
 export { RepositoryCache } from "./repository-cache.ts";
-export { LongCallTestLogObject } from "./long-call-test-log.ts";
 
 const scope = "files";
 const ninetyDaysInSeconds = 90 * 24 * 60 * 60;
@@ -33,9 +32,7 @@ const mcpHandler: ExportedHandlerWithFetch<Environment> = {
 		const properties = ( context as ExecutionContext & { props: GrantProperties } ).props;
 		const fetcher = ( input: string, init?: RequestInit ) => fetch( input, init );
 		const queries = durableQueryService( environment );
-		const testLog = environment.LONG_CALL_TEST_LOG.get( environment.LONG_CALL_TEST_LOG.idFromName( "log" ) );
-		const handler = createMcpHandler( () => createServer( environment.GITHUB_TOKEN, fetcher, properties.clientName, queries,
-			testLog ), {
+		const handler = createMcpHandler( () => createServer( environment.GITHUB_TOKEN, fetcher, properties.clientName, queries ), {
 			route: "/mcp",
 			allowedHostnames: [ new URL( publicOrigin ).hostname ]
 		} );
