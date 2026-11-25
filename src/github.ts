@@ -123,6 +123,38 @@ function requestHeaders( token: string, accept: string ): Record<string, string>
 	};
 }
 
+/**
+ * [Claude] Writes one line about a request to GitHub that failed to the log of the Worker, which Workers Logs keeps
+ * for a few days, so that an error such as an HTTP 500 with an empty body can be traced afterwards.
+ * The line carries the commit message, because that is the only text that GitHub receives unencoded with a write; the
+ * file content is base64, so only its length is logged.
+ */
+function logFailedRequest( method: string, url: string, body: unknown, serializedBody: BodyInit | null | undefined,
+	started: number, response: Response | undefined, error: unknown ): void {
+	const fields = typeof body === "object" && body !== null ? body as Record<string, unknown> : {};
+	const entry: Record<string, unknown> = {
+		event: "github-request-failed",
+		method,
+		url,
+		milliseconds: Date.now() - started,
+		requestBytes: typeof serializedBody === "string" ? new TextEncoder().encode( serializedBody ).length : 0,
+		bodyKeys: Object.keys( fields )
+	};
+	if( typeof fields["message"] === "string" )
+		entry["commitMessage"] = fields["message"];
+	if( typeof fields["content"] === "string" )
+		entry["contentBase64Length"] = fields["content"].length;
+	if( response !== undefined ) {
+		entry["status"] = response.status;
+		entry["statusText"] = response.statusText;
+		entry["requestId"] = response.headers.get( "X-GitHub-Request-Id" );
+		entry["responseHeaders"] = Object.fromEntries( response.headers );
+	}
+	if( error !== undefined )
+		entry["error"] = error instanceof Error ? `${error.name}: ${error.message}` : String( error );
+	console.error( JSON.stringify( entry ) );
+}
+
 function encodedPath( path: string ): string {
 	return path.split( "/" ).map( encodeURIComponent ).join( "/" );
 }
@@ -398,13 +430,25 @@ export class GitHubRepository {
 		const init: RequestInit = { method, headers: requestHeaders( this.#token, accept ) };
 		if( body !== undefined )
 			init.body = JSON.stringify( body );
-		return await this.#fetcher( url, init );
+		const started = Date.now();
+		let response: Response;
+		try {
+			response = await this.#fetcher( url, init );
+		} catch( error ) {
+			logFailedRequest( method, url, body, init.body, started, undefined, error );
+			throw error;
+		}
+		if( !response.ok )
+			logFailedRequest( method, url, body, init.body, started, response, undefined );
+		return response;
 	}
 
 	async #requireSuccess( response: Response, action: string ): Promise<void> {
 		if( response.ok )
 			return;
 		const detail = await response.text();
-		throw new Error( `GitHub refused to ${action}: HTTP ${response.status} ${detail.slice( 0, 500 )}` );
+		const requestId = response.headers.get( "X-GitHub-Request-Id" );
+		const requestIdText = requestId === null ? "no GitHub request ID" : `GitHub request ID ${requestId}`;
+		throw new Error( `GitHub refused to ${action}: HTTP ${response.status} (${requestIdText}) ${detail.slice( 0, 500 )}` );
 	}
 }

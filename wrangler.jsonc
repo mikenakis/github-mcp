@@ -9,6 +9,9 @@
 	],
 	"workers_dev": false,
 	"send_metrics": false,
+	// [Claude] Workers Logs keeps what the Worker writes with `console`, including the line that `logFailedRequest`
+	// writes for every failed request to GitHub.
+	"observability": { "enabled": true },
 	"kv_namespaces": [
 		// [Claude] The namespace is titled "github-mcp-OAUTH_KV" on Cloudflare, because the title "OAUTH_KV" is taken by
 		// the namespace of claude-bridge.

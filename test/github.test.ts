@@ -239,4 +239,10 @@ describe( "GitHubRepository", () => {
 		await expect( promise ).rejects.toThrow( /HTTP 500/ );
 		await expect( promise ).rejects.not.toBeInstanceOf( ToolFailure );
 	} );
+
+	test( "names the GitHub request ID of a failed write", async () => {
+		const failure = new Response( "", { status: 500, headers: { "X-GitHub-Request-Id": "ABCD:1234" } } );
+		const { fetcher } = scriptedFetcher( [ failure ] );
+		await expect( repository( fetcher ).writeFile( "a.md", "x", "abc", "Change" ) ).rejects.toThrow( /HTTP 500 \(GitHub request ID ABCD:1234\)/ );
+	} );
 } );
