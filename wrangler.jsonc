@@ -17,6 +17,14 @@
 		// the namespace of claude-bridge.
 		{ "binding": "OAUTH_KV" }
 	],
+	// [Claude] Each repository gets one RepositoryCache, which keeps copies of its blobs in SQLite storage, the only
+	// storage that Durable Objects may use on the Workers Free plan.
+	"durable_objects": {
+		"bindings": [ { "name": "REPOSITORY_CACHE", "class_name": "RepositoryCache" } ]
+	},
+	"migrations": [
+		{ "tag": "v1", "new_sqlite_classes": [ "RepositoryCache" ] }
+	],
 	"vars": {
 		"ALLOWED_GITHUB_LOGIN": "owner"
 	}

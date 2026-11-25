@@ -51,6 +51,26 @@ const blobsPerQuery = 250;
  */
 export const maximumTextBytes = 12_000_000;
 
+export function requireReadableSize( files: readonly TreeFile[] ): void {
+	const totalSize = files.reduce( ( sum, file ) => sum + file.size, 0 );
+	if( totalSize > maximumTextBytes )
+		throw new ToolFailure( `That is ${Math.round( totalSize / 1e6 )} MB of files, more than this server can read in one call.` );
+}
+
+/**
+ * [Claude] Returns the SHA that git gives to a blob with the text, encoded as UTF-8, which is the SHA that the tree
+ * lists for a file with that text.
+ */
+export async function gitBlobSha( text: string ): Promise<string> {
+	const content = new TextEncoder().encode( text );
+	const header = new TextEncoder().encode( `blob ${content.length}\0` );
+	const bytes = new Uint8Array( header.length + content.length );
+	bytes.set( header );
+	bytes.set( content, header.length );
+	const digest = new Uint8Array( await crypto.subtle.digest( "SHA-1", bytes ) );
+	return [ ...digest ].map( byte => byte.toString( 16 ).padStart( 2, "0" ) ).join( "" );
+}
+
 export interface CommitFile {
 	path: string;
 	/** [Claude] The path that the file had before the commit, for a renamed or copied file; otherwise `undefined`. */
@@ -333,10 +353,22 @@ export class GitHubRepository {
 	 * make at most 50 requests per invocation.
 	 */
 	async readTexts( files: TreeFile[] ): Promise<Map<string, string>> {
-		const totalSize = files.reduce( ( sum, file ) => sum + file.size, 0 );
-		if( totalSize > maximumTextBytes )
-			throw new ToolFailure( `That is ${Math.round( totalSize / 1e6 )} MB of files, more than this server can read in one call.` );
-		const shas = [ ...new Set( files.map( file => file.sha ) ) ];
+		requireReadableSize( files );
+		const texts = await this.readBlobTexts( files.map( file => file.sha ) );
+		const result = new Map<string, string>();
+		for( const file of files ) {
+			const text = texts.get( file.sha );
+			if( text !== undefined )
+				result.set( file.path, text );
+		}
+		return result;
+	}
+
+	/**
+	 * [Claude] Returns the text of each of the blobs, keyed by blob SHA, leaving out binary blobs.
+	 */
+	async readBlobTexts( blobShas: readonly string[] ): Promise<Map<string, string>> {
+		const shas = [ ...new Set( blobShas ) ];
 		const batches: string[][] = [];
 		for( let i = 0; i < shas.length; i += blobsPerQuery )
 			batches.push( shas.slice( i, i + blobsPerQuery ) );
@@ -357,13 +389,7 @@ export class GitHubRepository {
 				texts.set( batch[i]!, blob.isTruncated ? await this.#readBlob( batch[i]! ) : blob.text );
 			}
 		} ) );
-		const result = new Map<string, string>();
-		for( const file of files ) {
-			const text = texts.get( file.sha );
-			if( text !== undefined )
-				result.set( file.path, text );
-		}
-		return result;
+		return texts;
 	}
 
 	async #readBlob( sha: string ): Promise<string> {

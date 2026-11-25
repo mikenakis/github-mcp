@@ -1,10 +1,12 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod";
 import { ToolFailure } from "./failure.ts";
-import { createRepository, GitHubRepository, maximumCommitCount, type Fetcher, type TreeChange } from "./github.ts";
+import { conditionsProblem, conditionTests } from "./front-matter.ts";
+import { createRepository, gitBlobSha, GitHubRepository, maximumCommitCount, type Fetcher, type TreeChange } from "./github.ts";
 import { commitDetail, commitListing } from "./history.ts";
 import { isNote, planMoves, type Move } from "./links.ts";
-import { countResult, isSearchable, maximumMatchCount, searchResult } from "./search.ts";
+import { localQueryService, type NewBlob, type QueryRequest, type QueryService } from "./queries.ts";
+import { isSearchable, maximumMatchCount } from "./search.ts";
 import { commitMessageWithTrailer, repositoryPathFromUserPath, textWithInsertion, textWithReplacement } from "./text.ts";
 
 export interface ToolResult {
@@ -47,7 +49,8 @@ function optionalRepositoryPath( userPath: string | undefined ): string | undefi
 /**
  * [Claude] Applies the moves in one commit, together with the link changes that they need, and returns the report.
  */
-export async function moveAndCommit( repository: GitHubRepository, moves: Move[], message: string ): Promise<ToolResult> {
+export async function moveAndCommit( repository: GitHubRepository, moves: Move[], message: string,
+	remember: ( blobs: NewBlob[] ) => Promise<void> = async () => {} ): Promise<ToolResult> {
 	const snapshot = await repository.snapshot();
 	for( const move of moves )
 		for( const other of snapshot.otherPaths )
@@ -71,6 +74,8 @@ export async function moveAndCommit( repository: GitHubRepository, moves: Move[]
 		if( !sources.has( path ) )
 			changes.set( path, { path, mode: files.get( path )!.mode, content: text } );
 	await repository.commitChanges( snapshot.commit, snapshot.tree, [ ...changes.values() ], message );
+	const rewritten = [ ...changes.values() ].flatMap( change => "content" in change && isSearchable( change.path ) ? [ change.content ] : [] );
+	await remember( await Promise.all( rewritten.map( async text => ( { sha: await gitBlobSha( text ), text } ) ) ) );
 
 	const lines: string[] = [];
 	const rewrittenNotes = [ ...plan.rewrites.keys() ];
@@ -114,13 +119,16 @@ const listingPreamble = "Call the tool `github` with `action` set to one of the 
 	"Every action that works on files takes the repository as owner/name, and works on its default branch. " +
 	"Every change is a commit. Prefer replace_text and insert_text for small edits; " +
 	"use write_file only to rewrite a whole file, passing the version that read_file returned. " +
-	"search returns every matching line, always up to date, and says when it cuts the result short; " +
-	"count counts the matching lines and files. " +
+	"search returns every line that contains all of the given phrases and none of the excluded ones, always up to " +
+	"date, and says when it cuts the result short; count counts the matching lines and files. " +
+	"find_notes finds and counts the Markdown notes by the fields of their front matter (e.g. the open items of the " +
+	"tasks whose assignee is John Smith, without the tag #errands); prefer it to searching an index for such questions. " +
 	"move_file and move_files move files or folders and fix every link to and from them in the same commit; " +
 	"to reorganize, prefer one move_files call over many move_file calls. " +
 	"list_commits and show_commit show what changed when, and by whom.";
 
-export function createActions( token: string, fetcher: Fetcher, clientName: string | undefined ): Action[] {
+export function createActions( token: string, fetcher: Fetcher, clientName: string | undefined,
+	queries: QueryService = localQueryService( token, fetcher ) ): Action[] {
 	// [Claude] Keep each opened repository for as long as the actions live, so that its default branch is looked up
 	// once per repository instead of once per call.
 	const repositories = new Map<string, Promise<GitHubRepository>>();
@@ -140,22 +148,43 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 		"moved notes, all in the same commit. Before committing, it checks that every affected link still reaches the same " +
 		"target; if not, nothing is changed. It refuses to rename the folder of a blog post, which needs an alias. " +
 		"It fails if a destination already exists.";
+	const phrasesField = z.union( [ z.string().min( 1 ), z.array( z.string().min( 1 ) ).min( 1 ) ] );
+	const folderField = z.string().optional().describe( "A folder, relative to the root of the repository, to search only " +
+		"the files under it; omit to search the whole repository." );
 	const searchParameters = z.object( {
 		repository: repositoryField,
-		phrase: z.string().min( 1 ).describe( "The text to look for, as it appears in the files." ),
-		folder: z.string().optional().describe( "A folder, relative to the root of the repository, to search only the files " +
-			"under it; omit to search the whole repository." )
+		phrase: phrasesField.describe( "The text to look for, as it appears in the files; or a list of such texts, " +
+			"which a line must all contain, in any order." ),
+		exclude: phrasesField.optional().describe( "A text, or a list of texts, that a line must not contain; e.g. " +
+			"[\"#errands\", \"| archived |\"]." ),
+		folder: folderField
 	} );
-	async function searchTexts( repository: string, phrase: string, folder: string | undefined,
-		format: ( texts: ReadonlyMap<string, string>, phrase: string ) => string ): Promise<ToolResult> {
-		const opened = await open( repository );
-		const folderPath = optionalRepositoryPath( folder );
-		const snapshot = await opened.snapshot();
-		const files = snapshot.files.filter( file => isSearchable( file.path ) &&
-			( folderPath === undefined || file.path.toLowerCase().startsWith( folderPath.toLowerCase() + "/" ) ) );
-		if( folderPath !== undefined && files.length === 0 )
-			return success( `There are no text files under "${folderPath}".` );
-		return success( format( await opened.readTexts( files ), phrase ) );
+	function asList( value: string | string[] | undefined ): string[] {
+		return value === undefined ? [] : typeof value === "string" ? [ value ] : value;
+	}
+	async function query( repository: string, request: QueryRequest ): Promise<ToolResult> {
+		const result = await queries.run( repository, request );
+		return result.isError ? { content: [ { type: "text", text: result.text } ], isError: true } : success( result.text );
+	}
+	function searchRequest( kind: "search" | "count", phrase: string | string[], exclude: string | string[] | undefined,
+		folder: string | undefined ): QueryRequest {
+		return { kind, folder, query: { phrases: asList( phrase ), excluded: asList( exclude ) } };
+	}
+	// [Claude] Hand the blobs of each commit to the cache, so that the next query need not fetch them; a failure there
+	// only costs that fetch, so it is logged instead of failing the change, which is already committed.
+	async function remember( repository: string, blobs: NewBlob[] ): Promise<void> {
+		try {
+			if( blobs.length > 0 )
+				await queries.remember( repository, blobs );
+		} catch( error ) {
+			console.error( error );
+		}
+	}
+	async function writeAndRemember( repository: string, path: string, text: string, version: string | undefined,
+		message: string ): Promise<void> {
+		const sha = await ( await open( repository ) ).writeFile( path, text, version, commitMessageWithTrailer( message, clientName ) );
+		if( isSearchable( path ) )
+			await remember( repository, [ { sha, text } ] );
 	}
 
 	const fromField = z.string().describe( "The file or folder to move, relative to the root of the repository." );
@@ -182,18 +211,54 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 				return success( `version: ${file.version}\n\n${file.text}` );
 			} ),
 
-		action( "search", "Finds every line of the text files of the repository that contains a phrase, ignoring case, and " +
-			"returns the lines grouped by file, with line numbers. A space in the phrase also matches \"%20\", so a file " +
+		action( "search", "Finds every line of the text files of the repository that contains the phrase (or every one of " +
+			"a list of phrases) and none of the excluded phrases, ignoring case, and returns the lines grouped by file, with " +
+			"line numbers. The phrases are plain text, not patterns. A space in a phrase also matches \"%20\", so a file " +
 			"name such as \"Team Notes.md\" also finds the Markdown links to that file. It reads the current files, " +
 			`so it sees changes at once. It shows at most ${maximumMatchCount} lines; when there are more, the result ` +
 			"starts with \"TRUNCATED:\" and the total number of matching lines and files.",
 			searchParameters,
-			( { repository, phrase, folder } ) => searchTexts( repository, phrase, folder, searchResult ) ),
+			( { repository, phrase, exclude, folder } ) => query( repository, searchRequest( "search", phrase, exclude, folder ) ) ),
 
-		action( "count", "Counts the lines of the text files of the repository that contain a phrase, and the files they " +
-			"are in, with the same matching rules as search, however many there are.",
+		action( "count", "Counts the lines of the text files of the repository that search would find, and the files they " +
+			"are in, with the same matching rules, however many there are.",
 			searchParameters,
-			( { repository, phrase, folder } ) => searchTexts( repository, phrase, folder, countResult ) ),
+			( { repository, phrase, exclude, folder } ) => query( repository, searchRequest( "count", phrase, exclude, folder ) ) ),
+
+		action( "find_notes", "Finds the Markdown notes whose front matter (the YAML block between the \"---\" lines at the " +
+			"top) meets every condition, and returns how many there are and, unless count_only is true, their paths, each " +
+			"with the values of the fields asked for. Notes without front matter are left out. It reads the current files. " +
+			"Fields and values are compared ignoring case and surrounding spaces, and a leading \"#\" is ignored, so a tag " +
+			"may be given as \"#errands\" or \"errands\". A list field, such as tags, equals a value when one of its " +
+			"items does; in the field tags, a value also equals the tags nested under it, so \"errands\" equals " +
+			"\"errands/kind/bank\". A missing or blank field is empty, and equals nothing. " +
+			`It lists at most ${maximumMatchCount} notes; when there are more, the result starts with "TRUNCATED:". ` +
+			"Example, the open tasks of John Smith without the tag errands: folder \"docs\", conditions " +
+			"[{field: \"assignee\", test: \"equals\", value: \"John Smith\"}, {field: \"tags\", test: \"not_equals\", value: " +
+			"\"errands\"}, {field: \"stage\", test: \"not_equals\", value: \"archived\"}].",
+			z.object( {
+				repository: repositoryField,
+				conditions: z.array( z.object( {
+					field: z.string().min( 1 ).describe( "The name of a front matter field, e.g. \"assignee\" or \"tags\"." ),
+					test: z.enum( conditionTests ).describe( "equals: some value of the field is the value. not_equals: no " +
+						"value is. contains: some value contains the value as text. not_contains: no value does. empty: the " +
+						"field is missing or blank. not_empty: it has a value." ),
+					value: z.string().optional().describe( "The value to compare with; omit for empty and not_empty." )
+				} ) ).describe( "The conditions, all of which a note must meet; an empty list finds every note with front " +
+					"matter." ),
+				folder: folderField,
+				fields: z.array( z.string().min( 1 ) ).optional().describe( "Front matter fields whose values to show beside " +
+					"each path, e.g. [\"assignee\", \"stage\"]; omit to show only the paths." ),
+				count_only: z.boolean().optional().describe( "True to return only the number of matching notes." )
+			} ),
+			async ( { repository, conditions, folder, fields, count_only } ) => {
+				const problem = conditionsProblem( conditions );
+				if( problem !== undefined )
+					throw new ToolFailure( problem );
+				return await query( repository, {
+					kind: "find_notes", folder, query: { conditions, fields: fields ?? [], countOnly: count_only ?? false }
+				} );
+			} ),
 
 		action( "list_commits", "Lists the latest commits, newest first, each with its id, date, who made it, its message and " +
 			"the files it added, changed, moved or deleted. Use it to find what changed recently, which file changed last, " +
@@ -237,7 +302,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			} ),
 			async ( { repository, path, text, message } ) => {
 				const repositoryPath = repositoryPathFromUserPath( path );
-				await ( await open( repository ) ).writeFile( repositoryPath, text, undefined, commitMessageWithTrailer( message, clientName ) );
+				await writeAndRemember( repository, repositoryPath, text, undefined, message );
 				return success( `Created "${repositoryPath}".` );
 			} ),
 
@@ -253,7 +318,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 				const opened = await open( repository );
 				const file = await opened.readFile( repositoryPathFromUserPath( path ) );
 				const text = textWithReplacement( file.text, file.path, old_text, new_text );
-				await opened.writeFile( file.path, text, file.version, commitMessageWithTrailer( message, clientName ) );
+				await writeAndRemember( repository, file.path, text, file.version, message );
 				return success( `Changed "${file.path}".` );
 			} ),
 
@@ -270,7 +335,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 				const opened = await open( repository );
 				const file = await opened.readFile( repositoryPathFromUserPath( path ) );
 				const newText = textWithInsertion( file.text, file.path, after_text, text );
-				await opened.writeFile( file.path, newText, file.version, commitMessageWithTrailer( message, clientName ) );
+				await writeAndRemember( repository, file.path, newText, file.version, message );
 				return success( `Changed "${file.path}".` );
 			} ),
 
@@ -285,7 +350,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			} ),
 			async ( { repository, path, text, version, message } ) => {
 				const repositoryPath = repositoryPathFromUserPath( path );
-				await ( await open( repository ) ).writeFile( repositoryPath, text, version, commitMessageWithTrailer( message, clientName ) );
+				await writeAndRemember( repository, repositoryPath, text, version, message );
 				return success( `Rewrote "${repositoryPath}".` );
 			} ),
 
@@ -293,7 +358,8 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			z.object( { repository: repositoryField, from_path: fromField, to_path: toField, message: messageField } ),
 			async ( { repository, from_path, to_path, message } ) => {
 				const moves = [ { from: repositoryPathFromUserPath( from_path ), to: repositoryPathFromUserPath( to_path ) } ];
-				return await moveAndCommit( await open( repository ), moves, commitMessageWithTrailer( message, clientName ) );
+				return await moveAndCommit( await open( repository ), moves, commitMessageWithTrailer( message, clientName ),
+					blobs => remember( repository, blobs ) );
 			} ),
 
 		action( "move_files", "Renames or moves several files or folders in one commit, as if all moved at the same moment, so " +
@@ -306,7 +372,8 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			} ),
 			async ( { repository, moves, message } ) => {
 				const checked = moves.map( move => ( { from: repositoryPathFromUserPath( move.from_path ), to: repositoryPathFromUserPath( move.to_path ) } ) );
-				return await moveAndCommit( await open( repository ), checked, commitMessageWithTrailer( message, clientName ) );
+				return await moveAndCommit( await open( repository ), checked, commitMessageWithTrailer( message, clientName ),
+					blobs => remember( repository, blobs ) );
 			} ),
 
 		action( "delete_file", "Deletes a file. The deletion is a commit, so it can be undone from the git history.",
@@ -394,9 +461,10 @@ const toolDescription = "Works with the GitHub repositories of the token: reads,
 	`Call it with action "${listingActionName}" first in every conversation, to learn the actions and their parameters; ` +
 	"then call it with action set to the name of an action and parameters set to the parameters of that action.";
 
-export function createServer( token: string, fetcher: Fetcher, clientName: string | undefined ): McpServer {
+export function createServer( token: string, fetcher: Fetcher, clientName: string | undefined,
+	queries: QueryService ): McpServer {
 	const server = new McpServer( { name: "github-mcp", version: "1.0.0" }, { instructions: serverInstructions } );
-	const actions = createActions( token, fetcher, clientName );
+	const actions = createActions( token, fetcher, clientName, queries );
 	server.registerTool( toolName, {
 		description: toolDescription,
 		inputSchema: z.object( {

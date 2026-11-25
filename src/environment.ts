@@ -1,4 +1,5 @@
 import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
+import type { RepositoryCache } from "./repository-cache.ts";
 
 /**
  * [Claude] The OAuth provider is configured when the module loads, before any environment exists, so the public
@@ -9,6 +10,7 @@ export const publicOrigin = "https://github-mcp.example.com";
 export interface Environment {
 	OAUTH_KV: KVNamespace;
 	OAUTH_PROVIDER: OAuthHelpers;
+	REPOSITORY_CACHE: DurableObjectNamespace<RepositoryCache>;
 	ALLOWED_GITHUB_LOGIN: string;
 	GITHUB_TOKEN: string;
 	GITHUB_OAUTH_CLIENT_ID: string;
