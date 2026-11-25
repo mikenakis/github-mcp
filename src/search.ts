@@ -38,43 +38,80 @@ function excerpt( line: string, matchStart: number ): string {
 	return ( start > 0 ? "…" : "" ) + trimmed.slice( start, end ) + ( end < trimmed.length ? "…" : "" );
 }
 
+interface FileMatches {
+	readonly path: string;
+	readonly lines: readonly { readonly number: number; readonly text: string }[];
+}
+
 /**
- * [Claude] Returns the matching lines grouped by file, each as "line number: text", with long lines cut down to the
- * part around the first match; after `maximumMatchCount` lines it only counts the rest.
+ * [Claude] Returns every matching line of every file, with the files in order of path, each line as its number and an
+ * excerpt around its first match.
  */
-export function searchResult( texts: ReadonlyMap<string, string>, phrase: string ): string {
+function findMatches( texts: ReadonlyMap<string, string>, phrase: string ): FileMatches[] {
 	const pattern = phrasePattern( phrase );
-	const blocks: string[] = [];
-	let shown = 0;
-	let hidden = 0;
-	let hiddenFiles = 0;
+	const result: FileMatches[] = [];
 	for( const [ path, text ] of [ ...texts ].sort( ( a, b ) => a[0].localeCompare( b[0] ) ) ) {
 		pattern.lastIndex = 0;
 		if( !pattern.test( text ) )
 			continue;
 		const lines = text.split( "\n" );
-		const shownLines: string[] = [];
-		let hiddenHere = 0;
+		const found: { number: number; text: string }[] = [];
 		for( let i = 0; i < lines.length; i++ ) {
 			pattern.lastIndex = 0;
 			const match = pattern.exec( lines[i]! );
-			if( match === null )
-				continue;
-			if( shown < maximumMatchCount ) {
-				shownLines.push( `  ${i + 1}: ${excerpt( lines[i]!, match.index )}` );
-				shown++;
-			} else
-				hiddenHere++;
+			if( match !== null )
+				found.push( { number: i + 1, text: excerpt( lines[i]!, match.index ) } );
 		}
-		hidden += hiddenHere;
-		if( shownLines.length > 0 )
-			blocks.push( [ path, ...shownLines ].join( "\n" ) );
-		else if( hiddenHere > 0 )
-			hiddenFiles++;
+		result.push( { path, lines: found } );
 	}
-	if( blocks.length === 0 )
+	return result;
+}
+
+function plural( count: number, singular: string, pluralForm: string ): string {
+	return `${count} ${count === 1 ? singular : pluralForm}`;
+}
+
+function lineCount( matches: readonly FileMatches[] ): number {
+	return matches.reduce( ( sum, file ) => sum + file.lines.length, 0 );
+}
+
+function totals( matches: readonly FileMatches[] ): string {
+	return `${plural( lineCount( matches ), "matching line", "matching lines" )} in ` +
+		plural( matches.length, "file", "files" );
+}
+
+/**
+ * [Claude] Returns the matching lines grouped by file, each as "line number: text", with long lines cut down to the
+ * part around the first match.
+ * After `maximumMatchCount` lines it stops showing them, and a notice at the top of the result says how many lines
+ * and files it shows out of how many match.
+ */
+export function searchResult( texts: ReadonlyMap<string, string>, phrase: string ): string {
+	const matches = findMatches( texts, phrase );
+	if( matches.length === 0 )
 		return "Nothing found.";
-	const more = hidden > 0 ? `\n\n${hidden} more matching lines are not shown` +
-		( hiddenFiles > 0 ? `, ${hiddenFiles} of the files with them not listed` : "" ) + "; narrow the search with a folder or a longer phrase." : "";
-	return blocks.join( "\n\n" ) + more;
+	const blocks: string[] = [];
+	let shown = 0;
+	let shownFiles = 0;
+	for( const file of matches ) {
+		if( shown >= maximumMatchCount )
+			break;
+		const shownLines = file.lines.slice( 0, maximumMatchCount - shown );
+		blocks.push( [ file.path, ...shownLines.map( line => `  ${line.number}: ${line.text}` ) ].join( "\n" ) );
+		shown += shownLines.length;
+		shownFiles++;
+	}
+	if( shown === lineCount( matches ) )
+		return blocks.join( "\n\n" );
+	const notice = `TRUNCATED: there are ${totals( matches )}, but only the first ${shown} lines, from ` +
+		`${plural( shownFiles, "file", "files" )}, are shown. Narrow the search with a folder or a longer phrase, or use ` +
+		"count to count the matches.";
+	return notice + "\n\n" + blocks.join( "\n\n" );
+}
+
+/**
+ * [Claude] Returns how many lines match and in how many files, however many there are.
+ */
+export function countResult( texts: ReadonlyMap<string, string>, phrase: string ): string {
+	return `${totals( findMatches( texts, phrase ) )}.`;
 }

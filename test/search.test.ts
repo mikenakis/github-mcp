@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { isSearchable, maximumMatchCount, searchResult } from "../src/search.ts";
+import { countResult, isSearchable, maximumMatchCount, searchResult } from "../src/search.ts";
 
 describe( "search", () => {
 	test( "returns matching lines by file, ignoring case, with a space also matching %20", () => {
@@ -22,10 +22,25 @@ describe( "search", () => {
 		expect( result.length ).toBeLessThan( 330 );
 	} );
 
-	test( "counts the matches beyond the limit instead of showing them", () => {
+	test( "says at the top when it cuts the result short, with the totals", () => {
 		const text = Array.from( { length: maximumMatchCount + 5 }, () => "hit" ).join( "\n" );
 		const result = searchResult( new Map( [ [ "a.md", text ], [ "b.md", "hit" ] ] ), "hit" );
-		expect( result ).toContain( "6 more matching lines are not shown, 1 of the files with them not listed" );
+		expect( result ).toMatch( new RegExp( `^TRUNCATED: there are ${maximumMatchCount + 6} matching lines in 2 files, ` +
+			`but only the first ${maximumMatchCount} lines, from 1 file, are shown\\.` ) );
+		expect( result ).not.toContain( "b.md" );
+		expect( result.split( "\n" ).filter( line => line.startsWith( "  " ) ) ).toHaveLength( maximumMatchCount );
+	} );
+
+	test( "has no notice when everything is shown", () => {
+		expect( searchResult( new Map( [ [ "a.md", "hit" ] ] ), "hit" ) ).not.toContain( "TRUNCATED" );
+	} );
+
+	test( "counts matching lines and files beyond the limit of search", () => {
+		const text = Array.from( { length: maximumMatchCount + 5 }, () => "hit" ).join( "\n" );
+		const texts = new Map( [ [ "a.md", text ], [ "b.md", "hit\nmiss\nHIT" ], [ "c.md", "miss" ] ] );
+		expect( countResult( texts, "hit" ) ).toBe( `${maximumMatchCount + 7} matching lines in 2 files.` );
+		expect( countResult( new Map( [ [ "a.md", "hit" ] ] ), "hit" ) ).toBe( "1 matching line in 1 file." );
+		expect( countResult( texts, "nothing" ) ).toBe( "0 matching lines in 0 files." );
 	} );
 
 	test( "reads only text files", () => {

@@ -4,7 +4,7 @@ import { ToolFailure } from "./failure.ts";
 import { createRepository, GitHubRepository, maximumCommitCount, type Fetcher, type TreeChange } from "./github.ts";
 import { commitDetail, commitListing } from "./history.ts";
 import { isNote, planMoves, type Move } from "./links.ts";
-import { isSearchable, maximumMatchCount, searchResult } from "./search.ts";
+import { countResult, isSearchable, maximumMatchCount, searchResult } from "./search.ts";
 import { commitMessageWithTrailer, repositoryPathFromUserPath, textWithInsertion, textWithReplacement } from "./text.ts";
 
 export interface ToolResult {
@@ -114,7 +114,8 @@ const listingPreamble = "Call the tool `github` with `action` set to one of the 
 	"Every action that works on files takes the repository as owner/name, and works on its default branch. " +
 	"Every change is a commit. Prefer replace_text and insert_text for small edits; " +
 	"use write_file only to rewrite a whole file, passing the version that read_file returned. " +
-	"search returns every matching line, always up to date. " +
+	"search returns every matching line, always up to date, and says when it cuts the result short; " +
+	"count counts the matching lines and files. " +
 	"move_file and move_files move files or folders and fix every link to and from them in the same commit; " +
 	"to reorganize, prefer one move_files call over many move_file calls. " +
 	"list_commits and show_commit show what changed when, and by whom.";
@@ -139,6 +140,24 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 		"moved notes, all in the same commit. Before committing, it checks that every affected link still reaches the same " +
 		"target; if not, nothing is changed. It refuses to rename the folder of a blog post, which needs an alias. " +
 		"It fails if a destination already exists.";
+	const searchParameters = z.object( {
+		repository: repositoryField,
+		phrase: z.string().min( 1 ).describe( "The text to look for, as it appears in the files." ),
+		folder: z.string().optional().describe( "A folder, relative to the root of the repository, to search only the files " +
+			"under it; omit to search the whole repository." )
+	} );
+	async function searchTexts( repository: string, phrase: string, folder: string | undefined,
+		format: ( texts: ReadonlyMap<string, string>, phrase: string ) => string ): Promise<ToolResult> {
+		const opened = await open( repository );
+		const folderPath = optionalRepositoryPath( folder );
+		const snapshot = await opened.snapshot();
+		const files = snapshot.files.filter( file => isSearchable( file.path ) &&
+			( folderPath === undefined || file.path.toLowerCase().startsWith( folderPath.toLowerCase() + "/" ) ) );
+		if( folderPath !== undefined && files.length === 0 )
+			return success( `There are no text files under "${folderPath}".` );
+		return success( format( await opened.readTexts( files ), phrase ) );
+	}
+
 	const fromField = z.string().describe( "The file or folder to move, relative to the root of the repository." );
 	const toField = z.string().describe( "Its new path, relative to the root of the repository; for a folder, the new path " +
 		"of the folder itself." );
@@ -166,23 +185,15 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 		action( "search", "Finds every line of the text files of the repository that contains a phrase, ignoring case, and " +
 			"returns the lines grouped by file, with line numbers. A space in the phrase also matches \"%20\", so a file " +
 			"name such as \"Team Notes.md\" also finds the Markdown links to that file. It reads the current files, " +
-			`so it sees changes at once; it shows at most ${maximumMatchCount} lines.`,
-			z.object( {
-				repository: repositoryField,
-				phrase: z.string().min( 1 ).describe( "The text to look for, as it appears in the files." ),
-				folder: z.string().optional().describe( "A folder, relative to the root of the repository, to search only the files " +
-					"under it; omit to search the whole repository." )
-			} ),
-			async ( { repository, phrase, folder } ) => {
-				const opened = await open( repository );
-				const folderPath = optionalRepositoryPath( folder );
-				const snapshot = await opened.snapshot();
-				const files = snapshot.files.filter( file => isSearchable( file.path ) &&
-					( folderPath === undefined || file.path.toLowerCase().startsWith( folderPath.toLowerCase() + "/" ) ) );
-				if( folderPath !== undefined && files.length === 0 )
-					return success( `There are no text files under "${folderPath}".` );
-				return success( searchResult( await opened.readTexts( files ), phrase ) );
-			} ),
+			`so it sees changes at once. It shows at most ${maximumMatchCount} lines; when there are more, the result ` +
+			"starts with \"TRUNCATED:\" and the total number of matching lines and files.",
+			searchParameters,
+			( { repository, phrase, folder } ) => searchTexts( repository, phrase, folder, searchResult ) ),
+
+		action( "count", "Counts the lines of the text files of the repository that contain a phrase, and the files they " +
+			"are in, with the same matching rules as search, however many there are.",
+			searchParameters,
+			( { repository, phrase, folder } ) => searchTexts( repository, phrase, folder, countResult ) ),
 
 		action( "list_commits", "Lists the latest commits, newest first, each with its id, date, who made it, its message and " +
 			"the files it added, changed, moved or deleted. Use it to find what changed recently, which file changed last, " +
