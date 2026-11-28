@@ -156,7 +156,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 		phrase: phrasesField.describe( "The text to look for, as it appears in the files; or a list of such texts, " +
 			"which a line must all contain, in any order." ),
 		exclude: phrasesField.optional().describe( "A text, or a list of texts, that a line must not contain; e.g. " +
-			"[\"#errands\", \"| archived |\"]." ),
+			"[\"#errands\", \"#reminder\"]." ),
 		folder: folderField
 	} );
 	function asList( value: string | string[] | undefined ): string[] {
@@ -235,7 +235,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			`It lists at most ${maximumMatchCount} notes; when there are more, the result starts with "TRUNCATED:". ` +
 			"Example, the open tasks of John Smith without the tag errands: folder \"docs\", conditions " +
 			"[{field: \"assignee\", test: \"equals\", value: \"John Smith\"}, {field: \"tags\", test: \"not_equals\", value: " +
-			"\"errands\"}, {field: \"stage\", test: \"not_equals\", value: \"archived\"}].",
+			"\"errands\"}, {field: \"finished\", test: \"empty\"}].",
 			z.object( {
 				repository: repositoryField,
 				conditions: z.array( z.object( {
@@ -248,7 +248,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 					"matter." ),
 				folder: folderField,
 				fields: z.array( z.string().min( 1 ) ).optional().describe( "Front matter fields whose values to show beside " +
-					"each path, e.g. [\"assignee\", \"stage\"]; omit to show only the paths." ),
+					"each path, e.g. [\"assignee\", \"finished\"]; omit to show only the paths." ),
 				count_only: z.boolean().optional().describe( "True to return only the number of matching notes." )
 			} ),
 			async ( { repository, conditions, folder, fields, count_only } ) => {
