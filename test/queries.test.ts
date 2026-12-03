@@ -69,17 +69,17 @@ describe( "RepositoryQueries", () => {
 		expect( github.blobRequests ).toHaveLength( 1 );
 	} );
 
-	test( "uses the blobs that a commit remembered, and answers find_notes from the parsed front matter", async () => {
+	test( "uses the blobs that a commit remembered, and answers find_files and count_files", async () => {
 		const github = new FakeGitHub();
 		const text = "---\nassignee: John Smith\n---\nhit";
-		github.files = new Map( [ [ "docs/a.md", text ], [ "docs/b.txt", "---\nassignee: John Smith\n---\n" ] ] );
+		github.files = new Map( [ [ "docs/a.md", text ], [ "Other/b.md", "assignee: John Smith" ] ] );
 		const queries = new RepositoryQueries( "token", "owner/repository", github.fetcher, new MemoryBlobStore() );
 		queries.remember( [ { sha: "sha-" + text, text } ] );
-		const result = await queries.run( { kind: "find_notes", folder: "docs", query: {
-			conditions: [ { field: "assignee", test: "equals", value: "john smith" } ], fields: [], countOnly: false
-		} } );
-		expect( result.text ).toBe( "1 note matches.\n\ndocs/a.md" );
+		const query = { conditions: [ { field: "assignee", divider: ":", list: false, caseInsensitive: false, test: "equals",
+			value: "John Smith", numeric: false, not: false } as const ], sort: [] };
+		expect( ( await queries.run( { kind: "find_files", folder: "docs", query } ) ).text ).toBe( "1 file matches.\n\ndocs/a.md" );
 		expect( github.blobRequests ).toHaveLength( 0 );
+		expect( ( await queries.run( { kind: "count_files", folder: undefined, query } ) ).text ).toBe( "2 files match." );
 	} );
 
 	test( "reports a folder without text files, and failures, as results", async () => {

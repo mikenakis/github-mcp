@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod";
 import { ToolFailure } from "./failure.ts";
-import { conditionsProblem, conditionTests } from "./front-matter.ts";
+import { fieldQueryProblem, fieldTests, type FieldQuery } from "./field-search.ts";
 import { createRepository, gitBlobSha, GitHubRepository, maximumCommitCount, type Fetcher, type TreeChange } from "./github.ts";
 import { commitDetail, commitListing } from "./history.ts";
 import { isNote, planMoves, type Move } from "./links.ts";
@@ -121,8 +121,10 @@ const listingPreamble = "Call the tool `github` with `action` set to one of the 
 	"use write_file only to rewrite a whole file, passing the version that read_file returned. " +
 	"search returns every line that contains all of the given phrases and none of the excluded ones, always up to " +
 	"date, and says when it cuts the result short; count counts the matching lines and files. " +
-	"find_notes finds and counts the Markdown notes by the fields of their front matter (e.g. the open items of the " +
-	"tasks whose assignee is John Smith, without the tag #errands); prefer it to searching an index for such questions. " +
+	"find_files returns the paths of the files whose \"field: value\" lines meet conditions (e.g. the open items of the " +
+	"tasks whose assignee is John Smith, without the tag errands, that are due by today), optionally sorted by such values; " +
+	"count_files counts them. Prefer them to searching an index for such questions, and put all the filtering in the " +
+	"conditions. " +
 	"move_file and move_files move files or folders and fix every link to and from them in the same commit; " +
 	"to reorganize, prefer one move_files call over many move_file calls. " +
 	"list_commits and show_commit show what changed when, and by whom.";
@@ -171,6 +173,64 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 	function searchRequest( kind: "search" | "count", phrase: string | string[], exclude: string | string[] | undefined,
 		folder: string | undefined ): QueryRequest {
 		return { kind, folder, query: { phrases: asList( phrase ), excluded: asList( exclude ) } };
+	}
+	const fieldNameField = z.string().min( 1 ).describe( "The name of the field, e.g. \"assignee\", \"due\" or \"tags\"." );
+	const dividerField = z.string().min( 1 ).optional().describe( "The text between the field and its value; \":\" if " +
+		"omitted." );
+	const numericField = z.boolean().optional().describe( "True to compare the values as numbers, so that 504 is less " +
+		"than 3690; as strings, it is greater." );
+	const fieldSearchParameters = z.object( {
+		repository: repositoryField,
+		conditions: z.array( z.object( {
+			field: fieldNameField,
+			divider: dividerField,
+			test: z.enum( fieldTests ).describe( "equals, not_equals, less, greater, less_or_equal, greater_or_equal: " +
+				"some value of the field compares so with the value. contains: some value contains the value. missing: " +
+				"the field has no value at all." ),
+			value: z.string().optional().describe( "The value to compare with; omit for missing." ),
+			not: z.boolean().optional().describe( "True for the opposite of the condition: it holds when no value of " +
+				"the field passes the test, or, with missing, when the field has a value." ),
+			list: z.boolean().optional().describe( "True when the values of the field are the \"- \" lines under the " +
+				"field line, as with tags." ),
+			numeric: numericField,
+			case_insensitive: z.boolean().optional().describe( "True to ignore case in the field and the values." )
+		} ) ).describe( "The conditions, all of which a file must meet; an empty list finds every text file." ),
+		folder: folderField,
+		sort: z.array( z.object( {
+			field: fieldNameField,
+			divider: dividerField,
+			numeric: numericField,
+			descending: z.boolean().optional().describe( "True to put the greatest value first." )
+		} ) ).optional().describe( "The sort keys, by the first value of each field: the first key decides, each next " +
+			"one only breaks ties, and files without a value go at the end. Files that tie on every key are in order of " +
+			"path; omit the sort for order of path." )
+	} );
+	type FieldSearchParameters = z.infer<typeof fieldSearchParameters>;
+	async function fieldQuery( repository: string, kind: "find_files" | "count_files",
+		conditions: FieldSearchParameters["conditions"], folder: string | undefined,
+		sort: FieldSearchParameters["sort"] ): Promise<ToolResult> {
+		const request: FieldQuery = {
+			conditions: conditions.map( condition => ( {
+				field: condition.field,
+				divider: condition.divider ?? ":",
+				list: condition.list ?? false,
+				caseInsensitive: condition.case_insensitive ?? false,
+				test: condition.test,
+				value: condition.value,
+				numeric: condition.numeric ?? false,
+				not: condition.not ?? false
+			} ) ),
+			sort: ( sort ?? [] ).map( key => ( {
+				field: key.field,
+				divider: key.divider ?? ":",
+				numeric: key.numeric ?? false,
+				descending: key.descending ?? false
+			} ) )
+		};
+		const problem = fieldQueryProblem( request );
+		if( problem !== undefined )
+			throw new ToolFailure( problem );
+		return await query( repository, { kind, folder, query: request } );
 	}
 	// [Claude] Hand the blobs of each commit to the cache, so that the next query need not fetch them; a failure there
 	// only costs that fetch, so it is logged instead of failing the change, which is already committed.
@@ -227,40 +287,29 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			searchParameters,
 			( { repository, phrase, exclude, folder } ) => query( repository, searchRequest( "count", phrase, exclude, folder ) ) ),
 
-		action( "find_notes", "Finds the Markdown notes whose front matter (the YAML block between the \"---\" lines at the " +
-			"top) meets every condition, and returns how many there are and, unless count_only is true, their paths, each " +
-			"with the values of the fields asked for. Notes without front matter are left out. It reads the current files. " +
-			"Fields and values are compared ignoring case and surrounding spaces, and a leading \"#\" is ignored, so a tag " +
-			"may be given as \"#errands\" or \"errands\". A list field, such as tags, equals a value when one of its " +
-			"items does; in the field tags, a value also equals the tags nested under it, so \"errands\" equals " +
-			"\"errands/kind/bank\". A missing or blank field is empty, and equals nothing. " +
-			`It lists at most ${maximumMatchCount} notes; when there are more, the result starts with "TRUNCATED:". ` +
-			"Example, the open tasks of John Smith without the tag errands: folder \"obsidian/docs\", conditions " +
-			"[{field: \"assignee\", test: \"equals\", value: \"John Smith\"}, {field: \"tags\", test: \"not_equals\", value: " +
-			"\"errands\"}, {field: \"finished\", test: \"empty\"}].",
-			z.object( {
-				repository: repositoryField,
-				conditions: z.array( z.object( {
-					field: z.string().min( 1 ).describe( "The name of a front matter field, e.g. \"assignee\" or \"tags\"." ),
-					test: z.enum( conditionTests ).describe( "equals: some value of the field is the value. not_equals: no " +
-						"value is. contains: some value contains the value as text. not_contains: no value does. empty: the " +
-						"field is missing or blank. not_empty: it has a value." ),
-					value: z.string().optional().describe( "The value to compare with; omit for empty and not_empty." )
-				} ) ).describe( "The conditions, all of which a note must meet; an empty list finds every note with front " +
-					"matter." ),
-				folder: folderField,
-				fields: z.array( z.string().min( 1 ) ).optional().describe( "Front matter fields whose values to show beside " +
-					"each path, e.g. [\"assignee\", \"finished\"]; omit to show only the paths." ),
-				count_only: z.boolean().optional().describe( "True to return only the number of matching notes." )
-			} ),
-			async ( { repository, conditions, folder, fields, count_only } ) => {
-				const problem = conditionsProblem( conditions );
-				if( problem !== undefined )
-					throw new ToolFailure( problem );
-				return await query( repository, {
-					kind: "find_notes", folder, query: { conditions, fields: fields ?? [], countOnly: count_only ?? false }
-				} );
-			} ),
+		action( "find_files", "Finds the text files of the repository that meet every condition, and returns how many " +
+			"there are and their paths, not their contents. It reads the current files. A condition looks at the lines of " +
+			"a file that start, after any indentation, with the field and then the divider (\":\" if omitted), such as " +
+			"\"due: 2027-01-02\", and compares the text after the divider, trimmed, with the value; a blank value counts as " +
+			"no value. These lines may be anywhere in the file: front matter gets no special treatment, and values are " +
+			"compared as written, quotes included. The condition holds when some value of the field passes the test; with " +
+			"not, when none does, so \"not due greater than 2026-12-03\" also keeps the files without a due. Values are " +
+			"compared as plain strings, by character code, so dates written year-month-day compare in time order; numeric " +
+			"compares them as numbers instead, and a value that is not a number then fails every test. With list, the " +
+			"values are the items of the lines that start with \"- \" right under the field line, as in a list of tags. " +
+			`It lists at most ${maximumMatchCount} paths; when there are more, the result starts with "TRUNCATED:". ` +
+			"Example, the open tasks of John Smith without the tag errands that are due by 2026-12-03, soonest " +
+			"first: folder \"obsidian/docs\", conditions [{field: \"assignee\", test: \"equals\", value: \"John Smith\"}, " +
+			"{field: \"tags\", list: true, test: \"contains\", value: \"errands\", not: true}, {field: \"finished\", test: " +
+			"\"missing\"}, {field: \"due\", test: \"greater\", value: \"2026-12-03\", not: true}], sort [{field: \"due\"}]; " +
+			"contains also catches nested tags such as \"errands/kind/bank\", which equals would miss.",
+			fieldSearchParameters,
+			( { repository, conditions, folder, sort } ) => fieldQuery( repository, "find_files", conditions, folder, sort ) ),
+
+		action( "count_files", "Counts the files that find_files would find, with the same parameters and matching rules, " +
+			"however many there are; the sort, if given, is ignored.",
+			fieldSearchParameters,
+			( { repository, conditions, folder, sort } ) => fieldQuery( repository, "count_files", conditions, folder, sort ) ),
 
 		action( "list_commits", "Lists the latest commits, newest first, each with its id, date, who made it, its message and " +
 			"the files it added, changed, moved or deleted. Use it to find what changed recently, which file changed last, " +

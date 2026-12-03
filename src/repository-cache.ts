@@ -3,7 +3,6 @@
  */
 import { DurableObject } from "cloudflare:workers";
 import type { Environment } from "./environment.ts";
-import type { FrontMatter } from "./front-matter.ts";
 import { RepositoryQueries, type BlobStore, type NewBlob, type QueryRequest, type QueryResult, type StoredBlob } from "./queries.ts";
 
 class SqliteBlobStore implements BlobStore {
@@ -11,17 +10,14 @@ class SqliteBlobStore implements BlobStore {
 
 	constructor( storage: DurableObjectStorage ) {
 		this.#storage = storage;
-		storage.sql.exec( "CREATE TABLE IF NOT EXISTS blobs ( sha TEXT PRIMARY KEY, text TEXT NOT NULL, front_matter TEXT )" );
+		// [Claude] Leave alone the column front_matter that older tables may have: nothing reads it, and the rows that
+		// `save` writes leave it null.
+		storage.sql.exec( "CREATE TABLE IF NOT EXISTS blobs ( sha TEXT PRIMARY KEY, text TEXT NOT NULL )" );
 	}
 
 	loadAll(): StoredBlob[] {
-		const rows = this.#storage.sql.exec<{ sha: string; text: string; front_matter: string | null }>(
-			"SELECT sha, text, front_matter FROM blobs" ).toArray();
-		return rows.map( row => ( {
-			sha: row.sha,
-			text: row.text,
-			frontMatter: row.front_matter === null ? undefined : JSON.parse( row.front_matter ) as FrontMatter
-		} ) );
+		return this.#storage.sql.exec<{ sha: string; text: string }>( "SELECT sha, text FROM blobs" ).toArray()
+			.map( row => ( { sha: row.sha, text: row.text } ) );
 	}
 
 	save( blobs: readonly StoredBlob[] ): void {
@@ -29,8 +25,7 @@ class SqliteBlobStore implements BlobStore {
 			return;
 		this.#storage.transactionSync( () => {
 			for( const blob of blobs )
-				this.#storage.sql.exec( "INSERT OR REPLACE INTO blobs ( sha, text, front_matter ) VALUES ( ?, ?, ? )", blob.sha,
-					blob.text, blob.frontMatter === undefined ? null : JSON.stringify( blob.frontMatter ) );
+				this.#storage.sql.exec( "INSERT OR REPLACE INTO blobs ( sha, text ) VALUES ( ?, ? )", blob.sha, blob.text );
 		} );
 	}
 

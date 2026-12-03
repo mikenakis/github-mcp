@@ -1,22 +1,17 @@
 /*
- * [Claude] Runs the read-only queries over the text of a whole repository (search, count, find_notes) on cached
- * copies of its blobs, so that each query fetches from GitHub only the tree and the blobs that changed since the last
- * one.
+ * [Claude] Runs the read-only queries over the text of a whole repository (search, count, find_files, count_files) on
+ * cached copies of its blobs, so that each query fetches from GitHub only the tree and the blobs that changed since the
+ * last one.
  */
 import { ToolFailure } from "./failure.ts";
-import { parseFrontMatter, noteQueryResult, type FrontMatter, type NoteQuery } from "./front-matter.ts";
+import { countFilesResult, findFilesResult, type FieldQuery } from "./field-search.ts";
 import { GitHubRepository, requireReadableSize, type Fetcher, type TreeFile } from "./github.ts";
-import { isNote } from "./links.ts";
 import { countResult, isSearchable, searchResult, type LineQuery } from "./search.ts";
 import { repositoryPathFromUserPath } from "./text.ts";
 
-/**
- * [Claude] Represents one cached blob: its text, and its front matter, parsed once when the blob enters the cache.
- */
 export interface StoredBlob {
 	readonly sha: string;
 	readonly text: string;
-	readonly frontMatter: FrontMatter | undefined;
 }
 
 /**
@@ -44,7 +39,7 @@ const maximumStoredLength = 2_000_000;
 
 export type QueryRequest =
 	| { readonly kind: "search" | "count"; readonly folder: string | undefined; readonly query: LineQuery }
-	| { readonly kind: "find_notes"; readonly folder: string | undefined; readonly query: NoteQuery };
+	| { readonly kind: "find_files" | "count_files"; readonly folder: string | undefined; readonly query: FieldQuery };
 
 export interface QueryResult {
 	readonly text: string;
@@ -54,10 +49,6 @@ export interface QueryResult {
 export interface NewBlob {
 	readonly sha: string;
 	readonly text: string;
-}
-
-function storedBlob( sha: string, text: string ): StoredBlob {
-	return { sha, text, frontMatter: parseFrontMatter( text ) };
 }
 
 /**
@@ -98,7 +89,7 @@ export class RepositoryQueries {
 	 */
 	remember( blobs: readonly NewBlob[] ): void {
 		const cached = this.#cachedBlobs();
-		const added = blobs.filter( blob => !cached.has( blob.sha ) ).map( blob => storedBlob( blob.sha, blob.text ) );
+		const added = blobs.filter( blob => !cached.has( blob.sha ) ).map( blob => ( { sha: blob.sha, text: blob.text } ) );
 		for( const blob of added )
 			cached.set( blob.sha, blob );
 		this.#store.save( added.filter( blob => blob.text.length <= maximumStoredLength ) );
@@ -110,22 +101,21 @@ export class RepositoryQueries {
 			: repositoryPathFromUserPath( request.folder );
 		const snapshot = await repository.snapshot();
 		const searchable = snapshot.files.filter( file => isSearchable( file.path ) );
-		const wanted = searchable.filter( file => ( request.kind !== "find_notes" || isNote( file.path ) ) &&
-			( folderPath === undefined || file.path.toLowerCase().startsWith( folderPath.toLowerCase() + "/" ) ) );
+		const wanted = searchable.filter( file =>
+			folderPath === undefined || file.path.toLowerCase().startsWith( folderPath.toLowerCase() + "/" ) );
 		if( folderPath !== undefined && wanted.length === 0 )
-			return `There are no ${request.kind === "find_notes" ? "notes" : "text files"} under "${folderPath}".`;
+			return `There are no text files under "${folderPath}".`;
 		const blobs = await this.#blobsOf( repository, wanted );
 		this.#prune( new Set( searchable.map( file => file.sha ) ) );
-		if( request.kind === "find_notes" ) {
-			const notes = new Map<string, FrontMatter | undefined>();
-			for( const [ path, blob ] of blobs )
-				notes.set( path, blob.frontMatter );
-			return noteQueryResult( notes, request.query );
-		}
 		const texts = new Map<string, string>();
 		for( const [ path, blob ] of blobs )
 			texts.set( path, blob.text );
-		return request.kind === "search" ? searchResult( texts, request.query ) : countResult( texts, request.query );
+		switch( request.kind ) {
+			case "search": return searchResult( texts, request.query );
+			case "count": return countResult( texts, request.query );
+			case "find_files": return findFilesResult( texts, request.query );
+			case "count_files": return countFilesResult( texts, request.query );
+		}
 	}
 
 	#openRepository(): Promise<GitHubRepository> {
@@ -164,7 +154,7 @@ export class RepositoryQueries {
 					this.#binaryShas.add( sha );
 					continue;
 				}
-				const blob = storedBlob( sha, text );
+				const blob = { sha, text };
 				cached.set( sha, blob );
 				added.push( blob );
 			}
