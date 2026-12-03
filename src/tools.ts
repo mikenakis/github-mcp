@@ -187,7 +187,9 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			test: z.enum( fieldTests ).describe( "equals, not_equals, less, greater, less_or_equal, greater_or_equal: " +
 				"some value of the field compares so with the value. contains: some value contains the value. matches: " +
 				"some value matches the value as a JavaScript regular expression, anywhere in the value unless anchored " +
-				"with ^ and $. missing: the field has no value at all." ),
+				"with ^ and $. Caution: a wrong pattern gives a wrong answer that voice Claude cannot check, so use " +
+				"matches only when the other tests cannot express the condition, and keep the pattern simple. missing: the " +
+				"field has no value at all." ),
 			value: z.string().optional().describe( "The value to compare with, or for matches the regular expression; " +
 				"omit for missing." ),
 			not: z.boolean().optional().describe( "True for the opposite of the condition: it holds when no value of " +
