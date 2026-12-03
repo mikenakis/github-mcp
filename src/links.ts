@@ -4,6 +4,8 @@ import { ToolFailure } from "./failure.ts";
  * [Claude] Finds, rewrites and checks the links between the notes of a repository, so that moving files keeps every link
  * pointing at the same target.
  * [Claude] Paths are resolved without regard to case, as Obsidian on Windows does.
+ * [Claude] Obsidian resolves wiki links relative to the root of the vault, which need not be the root of the
+ * repository, so the vault of each file is worked out from where the `.obsidian` folders are (see `Vaults`).
  */
 
 export type LinkKind = "markdown" | "html" | "wiki";
@@ -50,7 +52,8 @@ export interface MovePlan {
 }
 
 const excludedSegmentPattern = /(?:^|\/)(?:\.git|\.obsidian|\.trash|node_modules|public|resources)(?:\/|$)/;
-const blogContentRoot = "blog.michael.gr/content/";
+/** [Claude] The folder of the blog posts and pages, relative to the root of the vault. */
+const blogContentRoot = "blog.michael.gr/content";
 const maximumMentionCount = 20;
 
 export function isNote( path: string ): boolean {
@@ -129,6 +132,46 @@ function resolvedPath( directory: string, relative: string ): string | undefined
 	return segments.join( "/" );
 }
 
+/**
+ * [Claude] Represents the Obsidian vaults of a repository: each folder that holds a `.obsidian` folder is the root of
+ * a vault, and a file belongs to the vault of the nearest such folder above it.
+ * [Claude] A repository without any `.obsidian` folder is treated as one vault at its root, so that wiki links work in
+ * repositories that are not Obsidian vaults but use them anyway.
+ */
+export class Vaults {
+	readonly #roots: string[];
+
+	private constructor( roots: string[] ) {
+		this.#roots = roots;
+	}
+
+	static of( paths: Iterable<string> ): Vaults {
+		const roots = new Map<string, string>();
+		for( const path of paths ) {
+			const segments = path.split( "/" );
+			for( let i = 0; i < segments.length - 1; i++ )
+				if( lower( segments[i]! ) === ".obsidian" ) {
+					const root = segments.slice( 0, i ).join( "/" );
+					roots.set( lower( root ), root );
+				}
+		}
+		return new Vaults( roots.size === 0 ? [ "" ] : [ ...roots.values() ] );
+	}
+
+	/** [Claude] Returns the root of the vault of the path, as spelled in the repository, or `undefined` for none. */
+	rootOf( path: string ): string | undefined {
+		let best: string | undefined;
+		for( const root of this.#roots )
+			if( ( root === "" || isWithin( path, root ) ) && ( best === undefined || root.length > best.length ) )
+				best = root;
+		return best;
+	}
+}
+
+function pathInVault( root: string, path: string ): string {
+	return root === "" ? path : path.slice( root.length + 1 );
+}
+
 function relativePath( fromDirectory: string, to: string ): string {
 	const from = fromDirectory === "" ? [] : fromDirectory.split( "/" );
 	const target = to === "" ? [] : to.split( "/" );
@@ -140,15 +183,19 @@ function relativePath( fromDirectory: string, to: string ): string {
 }
 
 /**
- * [Claude] Represents the files of the repository at one moment, for resolving links: every file path, and every
- * folder that holds a file.
+ * [Claude] Represents the files of the repository at one moment, for resolving links: every file path, every folder
+ * that holds a file, and the vaults.
+ * [Claude] `vaults` is given separately because the paths that links may reach leave out the `.obsidian` folders, which
+ * mark the vaults; when it is omitted, the vaults are worked out from `paths`.
  */
 export class FileSet {
+	readonly vaults: Vaults;
 	readonly #files = new Map<string, string>();
 	readonly #directories = new Map<string, string>( [ [ "", "" ] ] );
 	readonly #filesByName = new Map<string, string[]>();
 
-	constructor( paths: Iterable<string> ) {
+	constructor( paths: readonly string[], vaults: Vaults = Vaults.of( paths ) ) {
+		this.vaults = vaults;
 		for( const path of paths ) {
 			const lowered = lower( path );
 			this.#files.set( lowered, path );
@@ -185,19 +232,23 @@ export class FileSet {
 	}
 
 	/**
-	 * [Claude] Resolves a wiki link the way Obsidian does: the name is a path relative to the root, or any trailing part
-	 * of one, with ".md" implied when the name has no extension.
+	 * [Claude] Resolves a wiki link in a note of the vault whose root is `vault` the way Obsidian does: the name is a
+	 * path relative to the root of the vault, or any trailing part of one, with ".md" implied when the name has no
+	 * extension.
+	 * [Claude] Only the files of that vault can match, because Obsidian sees no others.
 	 * [Claude] Obsidian picks the shortest path when several files match; the verifier compares targets, so a change of
 	 * pick shows up there.
 	 */
-	resolveWiki( name: string ): string | undefined {
+	resolveWiki( vault: string, name: string ): string | undefined {
 		const key = name.replaceAll( "\\", "/" ).replace( /^\/+/, "" );
 		if( key === "" )
 			return undefined;
 		const withExtension = lower( hasExtension( key ) ? key : key + ".md" );
 		let best: string | undefined;
 		for( const path of this.#filesByName.get( nameOf( withExtension ) ) ?? [] ) {
-			const lowered = lower( path );
+			if( this.vaults.rootOf( path ) !== vault )
+				continue;
+			const lowered = lower( pathInVault( vault, path ) );
 			if( ( lowered === withExtension || lowered.endsWith( "/" + withExtension ) ) && ( best === undefined || path.length < best.length ) )
 				best = path;
 		}
@@ -432,11 +483,17 @@ function findLinks( content: string ): Link[] {
 	return links;
 }
 
+/**
+ * [Claude] Resolves the links of a note; a note outside every vault has no wiki links, because only Obsidian reads
+ * them, so text that looks like one is left out.
+ */
 function resolvedLinks( links: Link[], notePath: string, files: FileSet ): Link[] {
 	const directory = parentOf( notePath );
-	return links.map( link => ( {
+	const vault = files.vaults.rootOf( notePath );
+	return links.filter( link => link.kind !== "wiki" || vault !== undefined ).map( ( link, index ) => ( {
 		...link,
-		resolved: link.kind === "wiki" ? files.resolveWiki( link.target.trim() ) : files.resolveRelative( directory, link.target )
+		index,
+		resolved: link.kind === "wiki" ? files.resolveWiki( vault!, link.target.trim() ) : files.resolveRelative( directory, link.target )
 	} ) );
 }
 
@@ -471,7 +528,7 @@ export class Relocation {
 	}
 }
 
-function newTarget( link: Link, notePath: string, relocation: Relocation ): string | undefined {
+function newTarget( link: Link, notePath: string, relocation: Relocation, after: FileSet ): string | undefined {
 	const oldTarget = link.resolved!;
 	const target = relocation.map( oldTarget );
 	const newDirectory = parentOf( relocation.map( notePath ) );
@@ -482,7 +539,7 @@ function newTarget( link: Link, notePath: string, relocation: Relocation ): stri
 		if( target === oldTarget || bareNameKept )
 			return undefined;
 		const hasPath = /[\\/]/.test( link.target );
-		let name = hasPath ? target : nameOf( target );
+		let name = hasPath ? pathInVault( after.vaults.rootOf( target ) ?? "", target ) : nameOf( target );
 		if( !hasExtension( link.target.trim() ) && endsWithMd( name ) )
 			name = name.slice( 0, -3 );
 		return name;
@@ -526,13 +583,14 @@ function newTarget( link: Link, notePath: string, relocation: Relocation ): stri
 	return angle ? `<${result}>` : result;
 }
 
-function rewritten( content: string, notePath: string, links: Link[], relocation: Relocation ): { text: string; count: number } {
+function rewritten( content: string, notePath: string, links: Link[], relocation: Relocation, after: FileSet ):
+	{ text: string; count: number } {
 	let text = content;
 	let count = 0;
 	for( const link of [ ...links ].sort( ( a, b ) => b.start - a.start ) ) {
 		if( link.resolved === undefined )
 			continue;
-		const replacement = newTarget( link, notePath, relocation );
+		const replacement = newTarget( link, notePath, relocation, after );
 		if( replacement === undefined || replacement === link.target )
 			continue;
 		text = text.slice( 0, link.start ) + replacement + text.slice( link.start + link.length );
@@ -563,16 +621,42 @@ function spellings( name: string ): string[] {
  * [Claude] Refuses moves that would change the web address of a blog post or page, because the old address must then go
  * into the `aliases` of the bundle, which vault-links does on the PC and this server does not.
  */
-function refuseBlogRenames( relocation: Relocation, relocatedPaths: string[] ): void {
+function refuseBlogRenames( relocation: Relocation, relocatedPaths: string[], vaults: Vaults ): void {
 	for( const path of relocatedPaths ) {
-		if( !lower( path ).startsWith( blogContentRoot ) || lower( nameOf( path ) ) !== "index.md" )
+		const vault = vaults.rootOf( path );
+		if( vault === undefined || lower( nameOf( path ) ) !== "index.md" )
+			continue;
+		const contentRoot = vault === "" ? blogContentRoot : `${vault}/${blogContentRoot}`;
+		if( !isWithin( path, contentRoot ) )
 			continue;
 		const bundle = parentOf( path );
 		const newBundle = parentOf( relocation.map( path ) );
-		const section = bundle.slice( blogContentRoot.length ).split( "/" )[0]!;
-		if( !equalPaths( nameOf( bundle ), nameOf( newBundle ) ) || !isWithin( newBundle, blogContentRoot + section ) )
+		const section = bundle.slice( contentRoot.length + 1 ).split( "/" )[0]!;
+		if( !equalPaths( nameOf( bundle ), nameOf( newBundle ) ) || !isWithin( newBundle, `${contentRoot}/${section}` ) )
 			throw new ToolFailure( `Moving "${bundle}" would change the web address of a blog post; ` +
 				"that needs an alias, so do it with vault-links on the PC." );
+	}
+}
+
+function vaultDescription( root: string | undefined ): string {
+	return root === undefined ? "outside every Obsidian vault" :
+		root === "" ? "the Obsidian vault at the root of the repository" : `the Obsidian vault "${root}"`;
+}
+
+/**
+ * [Claude] Refuses moves that take a file into a vault, out of one, or from one vault to another, because the wiki
+ * links to and from the file would then have to be resolved and written against another root, or not at all.
+ * [Claude] A move of a whole vault, `.obsidian` folder included, keeps each file in its vault, so it is allowed.
+ */
+function refuseVaultChanges( relocation: Relocation, relocated: Relocated[], before: Vaults, after: Vaults ): void {
+	for( const { from, to } of relocated ) {
+		const oldRoot = before.rootOf( from );
+		const newRoot = after.rootOf( to );
+		const expectedRoot = oldRoot === undefined ? undefined : relocation.map( oldRoot );
+		if( !equalPaths( expectedRoot, newRoot ) )
+			throw new ToolFailure( `Moving "${from}" to "${to}" would take it from ${vaultDescription( oldRoot )} to ` +
+				`${vaultDescription( newRoot )}; this server moves files only within one vault, or only outside of every ` +
+				"vault, because wiki links resolve relative to the root of the vault." );
 	}
 }
 
@@ -612,7 +696,8 @@ function checkedMoves( moves: Move[], linkedFiles: FileSet, allPaths: string[] )
 export function planMoves( allPaths: string[], notes: ReadonlyMap<string, string>, moves: Move[] ): MovePlan {
 	const linked = allPaths.map( path => !isExcluded( path ) );
 	const linkedPaths = allPaths.filter( ( _, i ) => linked[i] );
-	const before = new FileSet( linkedPaths );
+	const beforeVaults = Vaults.of( allPaths );
+	const before = new FileSet( linkedPaths, beforeVaults );
 	const relocation = new Relocation( checkedMoves( moves, before, allPaths ) );
 
 	const mappedPaths = allPaths.map( path => relocation.map( path ) );
@@ -628,8 +713,10 @@ export function planMoves( allPaths: string[], notes: ReadonlyMap<string, string
 			throw new ToolFailure( `"${to}" already exists.` );
 		finalPaths.set( key, to );
 	}
-	refuseBlogRenames( relocation, relocated.map( ( { from } ) => from ) );
-	const after = new FileSet( mappedPaths.filter( ( _, i ) => linked[i] ) );
+	const afterVaults = Vaults.of( mappedPaths );
+	refuseVaultChanges( relocation, relocated, beforeVaults, afterVaults );
+	refuseBlogRenames( relocation, relocated.map( ( { from } ) => from ), beforeVaults );
+	const after = new FileSet( mappedPaths.filter( ( _, i ) => linked[i] ), afterVaults );
 	for( const { to } of relocated ) {
 		if( after.isDirectory( to ) )
 			throw new ToolFailure( `"${to}" would be both a file and a folder.` );
@@ -663,7 +750,7 @@ export function planMoves( allPaths: string[], notes: ReadonlyMap<string, string
 			continue;
 		const foundLinks = findLinks( content );
 		const oldLinks = resolvedLinks( foundLinks, notePath, before );
-		const { text, count } = rewritten( content, notePath, oldLinks, relocation );
+		const { text, count } = rewritten( content, notePath, oldLinks, relocation, after );
 		if( count > 0 ) {
 			rewrites.set( newPath, text );
 			rewrittenLinkCount += count;

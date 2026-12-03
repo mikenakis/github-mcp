@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { ToolFailure } from "../src/failure.ts";
-import { FileSet, isNote, parseLinks, planMoves, type Move } from "../src/links.ts";
+import { FileSet, isNote, parseLinks, planMoves, Vaults, type Move } from "../src/links.ts";
 
 function plan( files: Record<string, string>, moves: Move[], otherPaths: string[] = [] ) {
 	const paths = [ ...Object.keys( files ), ...otherPaths ];
@@ -124,6 +124,49 @@ describe( "planMoves", () => {
 		}, [ { from: "docs/Grocery Purchases Decoder.md", to: "docs/Decoder.md" } ] );
 		expect( result.rewrites.get( "notes.md" ) ).toContain( "[d](docs/Decoder.md)" );
 		expect( result.mentions ).toEqual( [ "notes.md(2)" ] );
+	} );
+
+	describe( "with the vault in a subfolder", () => {
+		const vaultMarker = [ "obsidian/.obsidian/app.json" ];
+
+		test( "resolves and rewrites wiki links relative to the root of the vault", () => {
+			const result = plan( {
+				"obsidian/a.md": "[[docs/Note]] [[Note]] [n](docs/Note.md)",
+				"obsidian/docs/Note.md": "[[a]]"
+			}, [ { from: "obsidian/docs/Note.md", to: "obsidian/Archive/Note.md" } ], vaultMarker );
+			expect( Object.fromEntries( result.rewrites ) ).toEqual( {
+				"obsidian/a.md": "[[Archive/Note]] [[Note]] [n](Archive/Note.md)"
+			} );
+		} );
+
+		test( "ignores wiki links outside the vault, and files outside it as wiki targets, but keeps relative links", () => {
+			const files = new FileSet( [ "obsidian/x.md", "tooling/x.md", "tooling/README.md" ], Vaults.of( vaultMarker ) );
+			expect( parseLinks( "tooling/README.md", "[[x]] [v](../obsidian/x.md)", files ).map( link => link.resolved ) )
+				.toEqual( [ "obsidian/x.md" ] );
+			expect( parseLinks( "obsidian/x.md", "[[x]] [[tooling/x]]", files ).map( link => link.resolved ) )
+				.toEqual( [ "obsidian/x.md", undefined ] );
+			const result = plan( {
+				"tooling/README.md": "[v](../obsidian/docs/Note.md) [[Note]]",
+				"obsidian/docs/Note.md": ""
+			}, [ { from: "obsidian/docs/Note.md", to: "obsidian/Note.md" } ], vaultMarker );
+			expect( result.rewrites.get( "tooling/README.md" ) ).toBe( "[v](../obsidian/Note.md) [[Note]]" );
+		} );
+
+		test( "refuses a move into or out of the vault, but allows moving the whole vault", () => {
+			const files = { "obsidian/Note.md": "[[Other]]", "obsidian/Other.md": "", "tooling/a.md": "" };
+			expect( () => plan( files, [ { from: "obsidian/Note.md", to: "tooling/Note.md" } ], vaultMarker ) )
+				.toThrow( /from the Obsidian vault "obsidian" to outside every Obsidian vault/ );
+			expect( () => plan( files, [ { from: "tooling/a.md", to: "obsidian/a.md" } ], vaultMarker ) ).toThrow( /only within one vault/ );
+			const result = plan( files, [ { from: "obsidian", to: "vault" } ], vaultMarker );
+			expect( result.relocated ).toHaveLength( 3 );
+			expect( result.rewrites.size ).toBe( 0 );
+		} );
+
+		test( "refuses to rename the folder of a blog post in the vault", () => {
+			const files = { "obsidian/blog.michael.gr/content/post/2018/my-post/index.md": "" };
+			expect( () => plan( files, [ { from: "obsidian/blog.michael.gr/content/post/2018/my-post",
+				to: "obsidian/blog.michael.gr/content/post/2018/new-name" } ], vaultMarker ) ).toThrow( /alias/ );
+		} );
 	} );
 
 	test( "leaves the files that cannot hold an affected link unparsed", () => {

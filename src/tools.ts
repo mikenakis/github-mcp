@@ -146,7 +146,9 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 	const linkRules = "Every Markdown link, reference definition, HTML src or href and wiki link in the repository that " +
 		"points to a moved file or folder is changed to point to its new place, and so is every relative link inside the " +
 		"moved notes, all in the same commit. Before committing, it checks that every affected link still reaches the same " +
-		"target; if not, nothing is changed. It refuses to rename the folder of a blog post, which needs an alias. " +
+		"target; if not, nothing is changed. Wiki links are resolved relative to the root of the Obsidian vault, the nearest " +
+		"folder above that holds a .obsidian folder, so it refuses to move a file into or out of a vault. " +
+		"It refuses to rename the folder of a blog post, which needs an alias. " +
 		"It fails if a destination already exists.";
 	const phrasesField = z.union( [ z.string().min( 1 ), z.array( z.string().min( 1 ) ).min( 1 ) ] );
 	const folderField = z.string().optional().describe( "A folder, relative to the root of the repository, to search only " +
@@ -233,7 +235,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			"items does; in the field tags, a value also equals the tags nested under it, so \"errands\" equals " +
 			"\"errands/kind/bank\". A missing or blank field is empty, and equals nothing. " +
 			`It lists at most ${maximumMatchCount} notes; when there are more, the result starts with "TRUNCATED:". ` +
-			"Example, the open tasks of John Smith without the tag errands: folder \"docs\", conditions " +
+			"Example, the open tasks of John Smith without the tag errands: folder \"obsidian/docs\", conditions " +
 			"[{field: \"assignee\", test: \"equals\", value: \"John Smith\"}, {field: \"tags\", test: \"not_equals\", value: " +
 			"\"errands\"}, {field: \"finished\", test: \"empty\"}].",
 			z.object( {
