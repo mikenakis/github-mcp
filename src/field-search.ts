@@ -5,7 +5,7 @@
 import { maximumMatchCount } from "./search.ts";
 
 export const fieldTests = [ "equals", "not_equals", "less", "greater", "less_or_equal", "greater_or_equal", "contains",
-	"missing" ] as const;
+	"matches", "missing" ] as const;
 
 export type FieldTest = typeof fieldTests[number];
 
@@ -92,7 +92,37 @@ function compareStrings( a: string, b: string ): number {
 	return a < b ? -1 : a > b ? 1 : 0;
 }
 
+/**
+ * [Claude] Returns the regular expression of a `matches` condition, or the error message of JavaScript if the value is
+ * not a valid one.
+ * The expression is unanchored, as in grep, so a caller who wants the whole value to match writes "^" and "$".
+ */
+function patternOf( condition: FieldCondition ): RegExp | string {
+	try {
+		return new RegExp( condition.value ?? "", condition.caseInsensitive ? "iu" : "u" );
+	} catch( error ) {
+		return error instanceof Error ? error.message : String( error );
+	}
+}
+
+/**
+ * [Claude] Is the compiled expression of each `matches` condition, so that it is compiled once per query instead of
+ * once per value.
+ */
+const patterns = new WeakMap<FieldCondition, RegExp>();
+
 function valueMeets( value: string, condition: FieldCondition ): boolean {
+	if( condition.test === "matches" ) {
+		let pattern = patterns.get( condition );
+		if( pattern === undefined ) {
+			const compiled = patternOf( condition );
+			if( typeof compiled === "string" )
+				throw new Error( compiled );
+			pattern = compiled;
+			patterns.set( condition, pattern );
+		}
+		return pattern.test( value );
+	}
 	const expected = folded( condition.value ?? "", condition.caseInsensitive );
 	const actual = folded( value, condition.caseInsensitive );
 	if( condition.test === "contains" )
@@ -137,8 +167,13 @@ export function fieldQueryProblem( query: FieldQuery ): string | undefined {
 		}
 		if( condition.value === undefined || condition.value.trim() === "" )
 			return `${name} needs a value.`;
-		if( condition.numeric && condition.test === "contains" )
+		if( condition.numeric && ( condition.test === "contains" || condition.test === "matches" ) )
 			return `${name} cannot be numeric.`;
+		if( condition.test === "matches" ) {
+			const compiled = patternOf( condition );
+			if( typeof compiled === "string" )
+				return `${name} has a value that is not a valid regular expression: ${compiled}`;
+		}
 		if( condition.numeric && numberOf( condition.value ) === undefined )
 			return `${name} is numeric, but its value "${condition.value}" is not a number.`;
 	}

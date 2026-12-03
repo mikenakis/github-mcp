@@ -185,9 +185,11 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			field: fieldNameField,
 			divider: dividerField,
 			test: z.enum( fieldTests ).describe( "equals, not_equals, less, greater, less_or_equal, greater_or_equal: " +
-				"some value of the field compares so with the value. contains: some value contains the value. missing: " +
-				"the field has no value at all." ),
-			value: z.string().optional().describe( "The value to compare with; omit for missing." ),
+				"some value of the field compares so with the value. contains: some value contains the value. matches: " +
+				"some value matches the value as a JavaScript regular expression, anywhere in the value unless anchored " +
+				"with ^ and $. missing: the field has no value at all." ),
+			value: z.string().optional().describe( "The value to compare with, or for matches the regular expression; " +
+				"omit for missing." ),
 			not: z.boolean().optional().describe( "True for the opposite of the condition: it holds when no value of " +
 				"the field passes the test, or, with missing, when the field has a value." ),
 			list: z.boolean().optional().describe( "True when the values of the field are the \"- \" lines under the " +
@@ -300,9 +302,10 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			`It lists at most ${maximumMatchCount} paths; when there are more, the result starts with "TRUNCATED:". ` +
 			"Example, the open tasks of John Smith without the tag errands that are due by 2026-12-03, soonest " +
 			"first: folder \"obsidian/docs\", conditions [{field: \"assignee\", test: \"equals\", value: \"John Smith\"}, " +
-			"{field: \"tags\", list: true, test: \"contains\", value: \"errands\", not: true}, {field: \"finished\", test: " +
-			"\"missing\"}, {field: \"due\", test: \"greater\", value: \"2026-12-03\", not: true}], sort [{field: \"due\"}]; " +
-			"contains also catches nested tags such as \"errands/kind/bank\", which equals would miss.",
+			"{field: \"tags\", list: true, test: \"matches\", value: \"^errands(/|$)\", not: true}, {field: \"finished\", " +
+			"test: \"missing\"}, {field: \"due\", test: \"greater\", value: \"2026-12-03\", not: true}], sort [{field: " +
+			"\"due\"}]; the expression catches the tag errands and the tags nested under it, such as " +
+			"\"errands/kind/bank\", which equals would miss, but not a tag such as \"no-errands\".",
 			fieldSearchParameters,
 			( { repository, conditions, folder, sort } ) => fieldQuery( repository, "find_files", conditions, folder, sort ) ),
 

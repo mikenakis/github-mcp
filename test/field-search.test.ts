@@ -62,6 +62,19 @@ describe( "findFiles", () => {
 		expect( find( condition( "tags", "missing", undefined, { list: true } ) ) ).toEqual( [ "e.md", "f.txt" ] );
 	} );
 
+	test( "matches values with a regular expression, ignoring case when told", () => {
+		const nested = new Map( [
+			[ "a.md", "tags:\n  - errands" ], [ "b.md", "tags:\n  - errands/kind/bank" ],
+			[ "c.md", "tags:\n  - no-errands\n  - errandscart" ], [ "d.md", "tags:\n  - Errands" ]
+		] );
+		const matching = ( options: Partial<FieldCondition> ) =>
+			findFiles( nested, { conditions: [ condition( "tags", "matches", "^errands(/|$)", { list: true, ...options } ) ], sort: [] } );
+		expect( matching( {} ) ).toEqual( [ "a.md", "b.md" ] );
+		expect( matching( { caseInsensitive: true } ) ).toEqual( [ "a.md", "b.md", "d.md" ] );
+		expect( matching( { not: true } ) ).toEqual( [ "c.md", "d.md" ] );
+		expect( find( condition( "due", "matches", "-12-" ) ) ).toEqual( [ "b.md", "d.md" ] );
+	} );
+
 	test( "reads any file, with any divider, and requires every condition", () => {
 		expect( find( condition( "assignee", "equals", "John Smith", { divider: "=" } ) ) ).toEqual( [ "f.txt" ] );
 		expect( find( condition( "note", "equals", "plain" ) ) ).toEqual( [ "f.txt" ] );
@@ -101,6 +114,8 @@ describe( "results", () => {
 		expect( problem( condition( "assignee", "missing", "x" ) ) ).toContain( "takes no value" );
 		expect( problem( condition( "assignee", "contains", "1", { numeric: true } ) ) ).toContain( "cannot be numeric" );
 		expect( problem( condition( "priority", "less", "x", { numeric: true } ) ) ).toContain( "is not a number" );
+		expect( problem( condition( "tags", "matches", "(", {} ) ) ).toContain( "not a valid regular expression" );
+		expect( problem( condition( "tags", "matches", "1", { numeric: true } ) ) ).toContain( "cannot be numeric" );
 		expect( problem( condition( "assignee", "missing" ), condition( "priority", "less", "5", { numeric: true } ) ) ).toBeUndefined();
 	} );
 } );
