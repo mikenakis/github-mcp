@@ -22,8 +22,8 @@ stale.
 Designation: claude-first. Claude commits and pushes changes here without asking.
 
 The action `move_files` resolves and rewrites wiki links relative to the root of the Obsidian vault, which is the nearest
-folder above the note that holds a `.obsidian` folder (`obsidian/` in `owner/repository`), or the root of the
-repository when no `.obsidian` folder exists; notes outside every vault have no wiki links, and moves into or out of a
+folder above the note that holds a `.obsidian` folder (the root of the repository in
+`owner/repository`), or the root of the repository when no `.obsidian` folder exists; notes outside every vault have no wiki links, and moves into or out of a
 vault are refused.
 
 | Command | What it does |
