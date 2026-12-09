@@ -13,8 +13,7 @@
 	// writes for every failed request to GitHub.
 	"observability": { "enabled": true },
 	"kv_namespaces": [
-		// [Claude] The namespace is titled "github-mcp-OAUTH_KV" on Cloudflare, because the title "OAUTH_KV" is taken by
-		// the namespace of claude-bridge.
+		// [Claude] The namespace is titled "github-mcp-OAUTH_KV" on Cloudflare, after the Worker it belongs to.
 		{ "binding": "OAUTH_KV" }
 	],
 	// [Claude] Each repository gets one RepositoryCache, which keeps copies of its blobs in SQLite storage, the only
