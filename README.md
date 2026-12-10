@@ -34,5 +34,5 @@ vault are refused.
 
 | Secret | What it is |
 | --- | --- |
-| `GITHUB_TOKEN` | Fine-grained personal access token of `owner`: all repositories, Contents read and write (plus the mandatory Metadata read), nothing else, no expiry. Without the Administration permission it cannot delete a repository or change its settings, such as branch protection. The action `create_repository` needs Administration (read and write), which the token does not have yet (as of 2026-11-24); with it, the token could delete repositories too, but the server offers no action that does. |
+| `GITHUB_TOKEN` | Fine-grained personal access token of `owner`, named `GitHub MCP` in GitHub's list of tokens: all repositories, Contents read and write (plus the mandatory Metadata read), nothing else, no expiry. Without the Administration permission it cannot delete a repository or change its settings, such as branch protection. The action `create_repository` needs Administration (read and write), which the token does not have yet (as of 2026-11-24); with it, the token could delete repositories too, but the server offers no action that does. |
 | `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` | The GitHub OAuth App "GitHub MCP", whose callback is `https://github-mcp.example.com/callback`; used only to learn who signs in. |
