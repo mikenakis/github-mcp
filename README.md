@@ -30,6 +30,13 @@ from GitHub, fetches only the blobs that the cache lacks, and drops the cached b
 writes of the server hand their new blobs to the cache. A blob SHA names one exact content, so the cache never goes
 stale.
 
+`find_by_name` and `count_by_name` (`src/name-search.ts`) find files by their paths with a glob pattern matched
+against the whole path, ignoring case, binary files included, reading only the tree. They take one repository, a glob
+pattern over the names of the repositories of the account, or none for all of them. The Worker lists the repositories
+and asks the `RepositoryCache` of each one for its matching paths, so that each Durable Object makes its own requests
+to GitHub and the Worker stays within the 50 requests per invocation of the Workers Free plan. `find_by_name` shows at
+most 200 paths, with a `TRUNCATED:` line and the totals when there are more, as `search` does.
+
 Designation: claude-first. Claude commits and pushes changes here without asking.
 
 The action `move_files` resolves and rewrites wiki links relative to the root of the Obsidian vault, which is the nearest

@@ -5,7 +5,8 @@
  */
 import { ToolFailure } from "./failure.ts";
 import { countFilesResult, findFilesResult, type FieldQuery } from "./field-search.ts";
-import { GitHubRepository, requireReadableSize, type Fetcher, type TreeFile } from "./github.ts";
+import { EmptyRepositoryFailure, GitHubRepository, requireReadableSize, type Fetcher, type TreeFile } from "./github.ts";
+import { pathMatches, type PathMatches } from "./name-search.ts";
 import { countResult, isSearchable, searchResult, type LineQuery } from "./search.ts";
 import { repositoryPathFromUserPath } from "./text.ts";
 
@@ -81,6 +82,23 @@ export class RepositoryQueries {
 			if( !( error instanceof ToolFailure ) )
 				console.error( error );
 			return { text: error instanceof Error ? error.message : String( error ), isError: true };
+		}
+	}
+
+	/**
+	 * [Claude] Returns the files of the branch, binary files included, whose paths match the glob pattern.
+	 * It reads only the tree, never the blobs, and a repository without commits has no files to match.
+	 */
+	async matchPaths( pattern: string ): Promise<PathMatches> {
+		try {
+			const snapshot = await ( await this.#openRepository() ).snapshot();
+			return pathMatches( snapshot.files.map( file => file.path ), pattern );
+		} catch( error ) {
+			if( error instanceof EmptyRepositoryFailure )
+				return { total: 0, paths: [], error: undefined };
+			if( !( error instanceof ToolFailure ) )
+				console.error( error );
+			return { total: 0, paths: [], error: error instanceof Error ? error.message : String( error ) };
 		}
 	}
 
@@ -191,6 +209,7 @@ export class RepositoryQueries {
 export interface QueryService {
 	run( repository: string, request: QueryRequest ): Promise<QueryResult>;
 	remember( repository: string, blobs: readonly NewBlob[] ): Promise<void>;
+	matchPaths( repository: string, pattern: string ): Promise<PathMatches>;
 }
 
 export function repositoryKey( fullName: string ): string {
@@ -213,6 +232,7 @@ export function localQueryService( token: string, fetcher: Fetcher ): QueryServi
 	}
 	return {
 		run: ( repository, request ) => of( repository ).run( request ),
-		remember: async ( repository, blobs ) => of( repository ).remember( blobs )
+		remember: async ( repository, blobs ) => of( repository ).remember( blobs ),
+		matchPaths: ( repository, pattern ) => of( repository ).matchPaths( pattern )
 	};
 }

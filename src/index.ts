@@ -13,13 +13,16 @@ const ninetyDaysInSeconds = 90 * 24 * 60 * 60;
 /**
  * [Claude] Returns a query service that runs each query in the Durable Object of its repository, where the blobs of
  * the repository are cached, and that has its own CPU limit, apart from the one of this invocation.
+ * The name search over many repositories calls one Durable Object per repository, each of which makes its own
+ * requests to GitHub, so that this invocation stays within the 50 requests that the Workers Free plan allows it.
  */
 function durableQueryService( environment: Environment ): QueryService {
 	const cacheOf = ( repository: string ) =>
 		environment.REPOSITORY_CACHE.get( environment.REPOSITORY_CACHE.idFromName( repositoryKey( repository ) ) );
 	return {
 		run: ( repository, request ) => cacheOf( repository ).run( repository, request ),
-		remember: ( repository, blobs ) => cacheOf( repository ).remember( repository, [ ...blobs ] )
+		remember: ( repository, blobs ) => cacheOf( repository ).remember( repository, [ ...blobs ] ),
+		matchPaths: ( repository, pattern ) => cacheOf( repository ).matchPaths( repository, pattern )
 	};
 }
 

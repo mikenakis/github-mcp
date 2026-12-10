@@ -254,6 +254,12 @@ export async function listRepositories( token: string, fetcher: Fetcher ): Promi
 	throw new ToolFailure( `There are more than ${maximumRepositoryPages * 100} repositories, more than this server lists.` );
 }
 
+export class EmptyRepositoryFailure extends ToolFailure {
+	constructor( fullName: string ) {
+		super( `The repository "${fullName}" has no commits yet.` );
+	}
+}
+
 /**
  * [Claude] Represents the refusal of GitHub to move the branch to a new commit, because a commit landed on the branch
  * after the new commit was based on it.
@@ -450,7 +456,12 @@ export class GitHubRepository {
 	 * [Claude] Returns the latest commit of the branch with every path in its tree, in two requests.
 	 */
 	async snapshot(): Promise<Snapshot> {
-		const reference = await this.#json<{ object: { sha: string } }>( "GET", `/git/ref/heads/${encodeURIComponent( this.#branch )}`, undefined, "read the branch" );
+		const response = await this.#request( "GET", `/git/ref/heads/${encodeURIComponent( this.#branch )}` );
+		// [Claude] Report a repository without commits as such: GitHub answers 409 for the branch of one.
+		if( response.status === 409 )
+			throw new EmptyRepositoryFailure( `${this.#owner}/${this.#name}` );
+		await this.#requireSuccess( response, "read the branch" );
+		const reference = await response.json() as { object: { sha: string } };
 		const commit = reference.object.sha;
 		const tree = await this.#json<{ sha: string; truncated: boolean; tree: { path: string; mode: string; type: string; sha: string; size?: number }[] }>(
 			"GET", `/git/trees/${commit}?recursive=1`, undefined, "list the files" );

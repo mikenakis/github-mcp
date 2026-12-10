@@ -3,6 +3,7 @@
  */
 import { DurableObject } from "cloudflare:workers";
 import type { Environment } from "./environment.ts";
+import type { PathMatches } from "./name-search.ts";
 import { RepositoryQueries, type BlobStore, type NewBlob, type QueryRequest, type QueryResult, type StoredBlob } from "./queries.ts";
 
 class SqliteBlobStore implements BlobStore {
@@ -62,5 +63,9 @@ export class RepositoryCache extends DurableObject<Environment> {
 
 	async remember( repository: string, blobs: NewBlob[] ): Promise<void> {
 		this.#of( repository ).remember( blobs );
+	}
+
+	async matchPaths( repository: string, pattern: string ): Promise<PathMatches> {
+		return await this.#of( repository ).matchPaths( pattern );
 	}
 }

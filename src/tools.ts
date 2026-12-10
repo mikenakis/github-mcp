@@ -6,6 +6,7 @@ import { listing, maximumOperationCount, maximumReadBytes, maximumWriteBytes, re
 import { createRepository, gitBlobSha, GitHubRepository, listRepositories, maximumCommitCount, type Fetcher, type TreeChange } from "./github.ts";
 import { commitDetail, commitListing } from "./history.ts";
 import { isNote, planMoves, type Move } from "./links.ts";
+import { countByNameResult, findByNameResult, globRegex, isGlob } from "./name-search.ts";
 import { localQueryService, type NewBlob, type QueryRequest, type QueryService } from "./queries.ts";
 import { isSearchable, maximumMatchCount } from "./search.ts";
 import { commitMessageWithTrailer, repositoryPathFromUserPath } from "./text.ts";
@@ -133,6 +134,8 @@ const listingPreamble = "Call the tool `github` with `action` set to one of the 
 	"tasks whose assignee is John Smith, without the tag errands, that are due by today), optionally sorted by such values; " +
 	"count_files counts them. Prefer them to searching an index for such questions, and put all the filtering in the " +
 	"conditions. " +
+	"find_by_name finds files by their paths with a glob pattern, binary files such as images and icons included, in " +
+	"one repository or in many at once; count_by_name counts them. " +
 	"move_file and move_files move files or folders and fix every link to and from them in the same commit; " +
 	"to reorganize, prefer one move_files call over many move_file calls. " +
 	"list_commits and show_commit show what changed when, and by whom. list_repositories lists the repositories. " +
@@ -256,6 +259,35 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 		}
 	}
 
+	const nameSearchParameters = z.object( {
+		pattern: z.string().min( 1 ).describe( "The glob pattern that the whole path of a file must match. * matches any " +
+			"characters but /, ? one character but /, ** as a whole segment any number of folders, none included, " +
+			"[abc] or [a-z] one character of a class ([!abc] one that is not), {a,b} either alternative; e.g. " +
+			"\"**/*.ico\" for every .ico file at any depth, root included, \"src/*.{ts,js}\" for the TypeScript and " +
+			"JavaScript files directly under src." ),
+		repository: z.string().optional().describe( "The repository as owner/name; or a glob pattern over the names of " +
+			"the repositories that the token reaches, matched against owner/name if it contains a /, else against the name alone " +
+			"(e.g. \"*mcp*\" or \"Acme.*\"); omit to search every repository that the token reaches." )
+	} );
+	async function nameSearch( kind: "find" | "count", pattern: string, repository: string | undefined ): Promise<ToolResult> {
+		// [Claude] Refuse a malformed pattern before asking GitHub anything.
+		globRegex( pattern );
+		const named = repository?.trim() ?? "";
+		const grouped = named === "" || isGlob( named );
+		let targets = [ named ];
+		if( grouped ) {
+			const repositoryPattern = globRegex( named === "" ? "*/*" : named.includes( "/" ) ? named : `*/${named}` );
+			targets = ( await listRepositories( token, fetcher ) ).map( summary => summary.fullName )
+				.filter( fullName => repositoryPattern.test( fullName ) )
+				.sort( ( a, b ) => a.toLowerCase() < b.toLowerCase() ? -1 : a.toLowerCase() > b.toLowerCase() ? 1 : 0 );
+			if( targets.length === 0 )
+				throw new ToolFailure( `No repository that the token reaches matches "${named}".` );
+		}
+		const results = await Promise.all( targets.map( async target =>
+			( { repository: target, matches: await queries.matchPaths( target, pattern ) } ) ) );
+		return success( kind === "find" ? findByNameResult( results, grouped ) : countByNameResult( results, grouped ) );
+	}
+
 	const fromField = z.string().describe( "The file or folder to move, relative to the root of the repository." );
 	const toField = z.string().describe( "Its new path, relative to the root of the repository; for a folder, the new path " +
 		"of the folder itself." );
@@ -349,6 +381,21 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			"however many there are; the sort, if given, is ignored.",
 			fieldSearchParameters,
 			( { repository, conditions, folder, sort } ) => fieldQuery( repository, "count_files", conditions, folder, sort ) ),
+
+		action( "find_by_name", "Finds the files whose paths match a glob pattern (not a regular expression), binary " +
+			"files included, in one repository or in many at once, and returns their paths in order of path; with more " +
+			"than one repository, the paths of each come after a line \"=== repository: <owner/name>\". The pattern must " +
+			"match the whole path from the root of the repository, ignoring case. It reads the current files, so it sees " +
+			`changes at once. It shows at most ${maximumMatchCount} paths; when there are more, the result starts with ` +
+			"\"TRUNCATED:\" and the total number of matching files and repositories. Repositories that could not be " +
+			"searched are named at the end, with the reason.",
+			nameSearchParameters,
+			( { pattern, repository } ) => nameSearch( "find", pattern, repository ) ),
+
+		action( "count_by_name", "Counts the files that find_by_name would find, with the same matching rules, however " +
+			"many there are; with more than one repository, also how many in each repository that has any.",
+			nameSearchParameters,
+			( { pattern, repository } ) => nameSearch( "count", pattern, repository ) ),
 
 		action( "list_commits", "Lists the latest commits, newest first, each with its id, date, who made it, its message and " +
 			"the files it added, changed, moved or deleted. Use it to find what changed recently, which file changed last, " +
