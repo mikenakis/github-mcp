@@ -120,14 +120,6 @@ function commitFromGitHubCommit( body: GitHubCommit ): Commit {
 	return { id: body.sha, date: body.commit.author.date, authorName: body.commit.author.name, message: body.commit.message, files };
 }
 
-function base64FromText( text: string ): string {
-	const bytes = new TextEncoder().encode( text );
-	let binary = "";
-	for( const byte of bytes )
-		binary += String.fromCharCode( byte );
-	return btoa( binary );
-}
-
 function textFromBase64( base64: string ): string {
 	const binary = atob( base64.replace( /\s/g, "" ) );
 	const bytes = Uint8Array.from( binary, character => character.charCodeAt( 0 ) );
@@ -217,6 +209,137 @@ export async function createRepository( token: string, name: string, description
 	return { fullName: created.full_name, defaultBranch: created.default_branch, isPrivate: created.private };
 }
 
+export interface RepositorySummary {
+	fullName: string;
+	isPrivate: boolean;
+	description: string | undefined;
+	defaultBranch: string;
+	/** [Claude] The date of the last push, in the ISO 8601 form that GitHub reports, or `undefined` for none. */
+	pushedAt: string | undefined;
+	isArchived: boolean;
+	isFork: boolean;
+}
+
+/**
+ * [Claude] Each page of the repository list is one request, and a Worker on the Workers Free plan may make at most 50
+ * requests per invocation, so the list stops after this many pages of 100.
+ */
+const maximumRepositoryPages = 20;
+
+/**
+ * [Claude] Returns every repository that the account of the token owns and the token reaches.
+ */
+export async function listRepositories( token: string, fetcher: Fetcher ): Promise<RepositorySummary[]> {
+	const repositories: RepositorySummary[] = [];
+	for( let page = 1; page <= maximumRepositoryPages; page++ ) {
+		const url = `${apiOrigin}/user/repos?affiliation=owner&per_page=100&page=${page}`;
+		const response = await fetcher( url, { method: "GET", headers: requestHeaders( token, "application/vnd.github+json" ) } );
+		if( !response.ok )
+			throw new Error( `GitHub refused to list the repositories: HTTP ${response.status} ${( await response.text() ).slice( 0, 500 )}` );
+		const body = await response.json() as { full_name: string; private: boolean; description: string | null;
+			default_branch: string; pushed_at: string | null; archived: boolean; fork: boolean }[];
+		for( const entry of body )
+			repositories.push( {
+				fullName: entry.full_name,
+				isPrivate: entry.private,
+				description: entry.description ?? undefined,
+				defaultBranch: entry.default_branch,
+				pushedAt: entry.pushed_at ?? undefined,
+				isArchived: entry.archived,
+				isFork: entry.fork
+			} );
+		if( body.length < 100 )
+			return repositories;
+	}
+	throw new ToolFailure( `There are more than ${maximumRepositoryPages * 100} repositories, more than this server lists.` );
+}
+
+/**
+ * [Claude] Represents the refusal of GitHub to move the branch to a new commit, because a commit landed on the branch
+ * after the new commit was based on it.
+ */
+export class BranchMovedFailure extends ToolFailure {
+	constructor() {
+		super( "The repository changed while the commit was being made. Nothing was changed; try again." );
+	}
+}
+
+export interface WorkflowRun {
+	id: number;
+	workflowName: string;
+	/** [Claude] The title that GitHub shows for the run, usually the first line of the commit message. */
+	title: string;
+	branch: string;
+	event: string;
+	/** [Claude] "queued", "in_progress", "completed" and so on, as GitHub reports it. */
+	status: string;
+	/** [Claude] "success", "failure", "cancelled" and so on, as GitHub reports it, or `undefined` while the run is not completed. */
+	conclusion: string | undefined;
+	commit: string;
+	createdAt: string;
+	updatedAt: string;
+	attempt: number;
+	url: string;
+}
+
+export interface WorkflowStep {
+	number: number;
+	name: string;
+	status: string;
+	conclusion: string | undefined;
+	startedAt: string | undefined;
+	completedAt: string | undefined;
+}
+
+export interface WorkflowJob {
+	id: number;
+	name: string;
+	status: string;
+	conclusion: string | undefined;
+	steps: WorkflowStep[];
+}
+
+interface GitHubWorkflowRun {
+	id: number;
+	name: string | null;
+	display_title: string;
+	head_branch: string | null;
+	event: string;
+	status: string | null;
+	conclusion: string | null;
+	head_sha: string;
+	created_at: string;
+	updated_at: string;
+	run_attempt?: number;
+	html_url: string;
+}
+
+interface GitHubWorkflowJob {
+	id: number;
+	name: string;
+	status: string;
+	conclusion: string | null;
+	steps?: { number: number; name: string; status: string; conclusion: string | null; started_at?: string | null;
+		completed_at?: string | null }[];
+}
+
+function workflowRunFromGitHubRun( run: GitHubWorkflowRun ): WorkflowRun {
+	return {
+		id: run.id,
+		workflowName: run.name ?? "(unnamed workflow)",
+		title: run.display_title,
+		branch: run.head_branch ?? "",
+		event: run.event,
+		status: run.status ?? "unknown",
+		conclusion: run.conclusion ?? undefined,
+		commit: run.head_sha,
+		createdAt: run.created_at,
+		updatedAt: run.updated_at,
+		attempt: run.run_attempt ?? 1,
+		url: run.html_url
+	};
+}
+
 /**
  * [Claude] Reads and writes the files of one GitHub repository on one branch, through the GitHub REST API.
  * Every write is one commit, authored by the owner of the token.
@@ -297,33 +420,6 @@ export class GitHubRepository {
 			throw new ToolFailure( `"${path}" is a file, not a directory.` );
 		const entries = body as { path: string; type: string }[];
 		return entries.map( entry => ( { path: entry.path, kind: entry.type === "dir" ? "directory" : "file" } ) );
-	}
-
-	/**
-	 * [Claude] Writes the file; `version` is the version the change started from, or `undefined` to create a file that
-	 * must not exist yet.
-	 */
-	async writeFile( path: string, text: string, version: string | undefined, message: string ): Promise<string> {
-		const body: Record<string, string> = { message, content: base64FromText( text ), branch: this.#branch };
-		if( version !== undefined )
-			body["sha"] = version;
-		const response = await this.#request( "PUT", `/contents/${encodedPath( path )}`, body );
-		if( version === undefined && response.status === 422 )
-			throw new ToolFailure( `"${path}" already exists.` );
-		if( response.status === 409 || ( version !== undefined && response.status === 422 ) )
-			throw new ToolFailure( `"${path}" changed since it was read. Read it again and redo the change.` );
-		await this.#requireSuccess( response, `write "${path}"` );
-		const result = await response.json() as { content: { sha: string } };
-		return result.content.sha;
-	}
-
-	async deleteFile( path: string, version: string, message: string ): Promise<void> {
-		const response = await this.#request( "DELETE", `/contents/${encodedPath( path )}`, { message, sha: version, branch: this.#branch } );
-		if( response.status === 404 )
-			throw new ToolFailure( `There is no file "${path}".` );
-		if( response.status === 409 || response.status === 422 )
-			throw new ToolFailure( `"${path}" changed since it was read. Read it again and redo the change.` );
-		await this.#requireSuccess( response, `delete "${path}"` );
 	}
 
 	/**
@@ -411,8 +507,72 @@ export class GitHubRepository {
 		const commit = await this.#json<{ sha: string }>( "POST", "/git/commits", { message, tree: tree.sha, parents: [ parentCommit ] }, "create the commit" );
 		const response = await this.#request( "PATCH", `/git/refs/heads/${encodeURIComponent( this.#branch )}`, { sha: commit.sha, force: false } );
 		if( response.status === 422 )
-			throw new ToolFailure( "The repository changed while the commit was being made. Nothing was changed; try again." );
+			throw new BranchMovedFailure();
 		await this.#requireSuccess( response, "update the branch" );
+	}
+
+	/**
+	 * [Claude] Returns the latest GitHub Actions runs of the repository, newest first, skipping the
+	 * `( page - 1 ) * count` newer ones.
+	 */
+	async listWorkflowRuns( count: number, page: number ): Promise<WorkflowRun[]> {
+		assert( Number.isInteger( count ) && count >= 1 && count <= 100 );
+		assert( Number.isInteger( page ) && page >= 1 );
+		const body = await this.#json<{ workflow_runs: GitHubWorkflowRun[] }>( "GET", `/actions/runs?per_page=${count}&page=${page}`,
+			undefined, "list the workflow runs" );
+		return body.workflow_runs.map( workflowRunFromGitHubRun );
+	}
+
+	async readWorkflowRun( id: number ): Promise<WorkflowRun> {
+		const response = await this.#request( "GET", `/actions/runs/${id}` );
+		if( response.status === 404 )
+			throw new ToolFailure( `The repository "${this.#owner}/${this.#name}" has no workflow run ${id}.` );
+		await this.#requireSuccess( response, `read the workflow run ${id}` );
+		return workflowRunFromGitHubRun( await response.json() as GitHubWorkflowRun );
+	}
+
+	/**
+	 * [Claude] Returns the jobs of the latest attempt of the run, with their steps.
+	 */
+	async listRunJobs( runId: number ): Promise<WorkflowJob[]> {
+		const body = await this.#json<{ jobs: GitHubWorkflowJob[] }>( "GET", `/actions/runs/${runId}/jobs?per_page=100`, undefined,
+			`list the jobs of the workflow run ${runId}` );
+		return body.jobs.map( job => ( {
+			id: job.id,
+			name: job.name,
+			status: job.status,
+			conclusion: job.conclusion ?? undefined,
+			steps: ( job.steps ?? [] ).map( step => ( {
+				number: step.number,
+				name: step.name,
+				status: step.status,
+				conclusion: step.conclusion ?? undefined,
+				startedAt: step.started_at ?? undefined,
+				completedAt: step.completed_at ?? undefined
+			} ) )
+		} ) );
+	}
+
+	/**
+	 * [Claude] Returns the whole log of the job as plain text.
+	 * PEARL: GitHub answers with a redirect to a storage server that rejects the Authorization header of GitHub, so
+	 * the redirect is followed by hand, without that header.
+	 */
+	async readJobLog( jobId: number ): Promise<string> {
+		const response = await this.#request( "GET", `/actions/jobs/${jobId}/logs`, undefined, "application/vnd.github+json", "manual" );
+		if( response.status === 404 || response.status === 410 )
+			throw new ToolFailure( `The log of the job ${jobId} is no longer kept by GitHub.` );
+		if( response.status >= 300 && response.status < 400 ) {
+			const location = response.headers.get( "Location" );
+			if( location === null )
+				throw new Error( `GitHub redirected the log of the job ${jobId} to nowhere.` );
+			const log = await this.#fetcher( location, { method: "GET" } );
+			if( !log.ok )
+				throw new Error( `The storage server of GitHub refused the log of the job ${jobId}: HTTP ${log.status}` );
+			return await log.text();
+		}
+		await this.#requireSuccess( response, `read the log of the job ${jobId}` );
+		return await response.text();
 	}
 
 	/**
@@ -449,11 +609,12 @@ export class GitHubRepository {
 		return await response.json() as T;
 	}
 
-	async #request( method: string, relativePath: string, body?: unknown, accept = "application/vnd.github+json" ): Promise<Response> {
+	async #request( method: string, relativePath: string, body?: unknown, accept = "application/vnd.github+json",
+		redirect: "follow" | "manual" = "follow" ): Promise<Response> {
 		const url = relativePath === "/graphql"
 			? `${apiOrigin}${relativePath}`
 			: `${apiOrigin}/repos/${this.#owner}/${this.#name}${relativePath}`;
-		const init: RequestInit = { method, headers: requestHeaders( this.#token, accept ) };
+		const init: RequestInit = { method, headers: requestHeaders( this.#token, accept ), redirect };
 		if( body !== undefined )
 			init.body = JSON.stringify( body );
 		const started = Date.now();
@@ -464,7 +625,7 @@ export class GitHubRepository {
 			logFailedRequest( method, url, body, init.body, started, undefined, error );
 			throw error;
 		}
-		if( !response.ok )
+		if( !response.ok && !( redirect === "manual" && response.status >= 300 && response.status < 400 ) )
 			logFailedRequest( method, url, body, init.body, started, response, undefined );
 		return response;
 	}

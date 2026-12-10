@@ -5,11 +5,19 @@ claude.ai read and edit the text files of the GitHub repositories of the token. 
 with a `Co-Authored-By:` line naming the app that made it.
 
 The server offers one tool, `github`, which takes the name of an action and the parameters of that action. The action
-`list_actions` describes all the others (`read_file`, `replace_text`, `search`, `move_files`, `list_commits` and so on).
+`list_actions` describes all the others (`read_files`, `write_files`, `search`, `move_files`, `list_commits` and so on).
 Every action that works on files takes the repository as `owner/name`, and works on its default branch. The Claude app
 resets the "always allow" permission of a tool whenever its definition changes, so the name, description and schema of
 the tool, and the instructions of the server, in `src/tools.ts`, are fixed text that must never change; actions are added
 and changed in `createActions` instead.
+
+Every change to files goes through `write_files` (`src/files.ts`), which applies a list of operations (create, write,
+replace, insert, delete) in one commit through the Git Data API, all or nothing: it commits on top of the branch head
+that it started from, checks the version given for each file, and if a file or the branch changed in between, it
+commits nothing and names the files. One call may carry at most 1,000,000 bytes of text. `read_files` and
+`read_folder` read many files in one call, at most 80,000 bytes, about what claude.ai and Claude Code accept as one
+tool result. `list_repositories` lists the repositories of the account of the token; `list_workflow_runs` and
+`show_workflow_run` (`src/workflows.ts`) show GitHub Actions runs and the end of the log of a failed step.
 
 The read-only actions over a whole repository (`search`, `count`, `find_files` and `count_files`) run in a Durable
 Object, `RepositoryCache` (`src/repository-cache.ts`), one per repository, which keeps a copy of each text blob of the

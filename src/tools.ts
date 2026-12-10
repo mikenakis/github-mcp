@@ -2,12 +2,15 @@ import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod";
 import { ToolFailure } from "./failure.ts";
 import { fieldQueryProblem, fieldTests, type FieldQuery } from "./field-search.ts";
-import { createRepository, gitBlobSha, GitHubRepository, maximumCommitCount, type Fetcher, type TreeChange } from "./github.ts";
+import { maximumOperationCount, maximumReadBytes, maximumWriteBytes, readFiles, readFolder, writeFiles, type FileOperation } from "./files.ts";
+import { createRepository, gitBlobSha, GitHubRepository, listRepositories, maximumCommitCount, type Fetcher, type TreeChange } from "./github.ts";
 import { commitDetail, commitListing } from "./history.ts";
 import { isNote, planMoves, type Move } from "./links.ts";
 import { localQueryService, type NewBlob, type QueryRequest, type QueryService } from "./queries.ts";
 import { isSearchable, maximumMatchCount } from "./search.ts";
-import { commitMessageWithTrailer, repositoryPathFromUserPath, textWithInsertion, textWithReplacement } from "./text.ts";
+import { commitMessageWithTrailer, repositoryPathFromUserPath } from "./text.ts";
+import { defaultLogLineCount, defaultRunCount, maximumLogLineCount, maximumLoggedJobCount, maximumRunCount, repositoryListing,
+	runDetail, runListing } from "./workflows.ts";
 
 export interface ToolResult {
 	[key: string]: unknown;
@@ -38,6 +41,9 @@ const repositoryField = z.string().min( 1 ).describe( "The GitHub repository, as
 	"\"owner/repository\". The action works on its default branch." );
 const pathField = z.string().describe( "Path of the file, relative to the root of the repository, e.g. \"notes.md\"." );
 const messageField = z.string().describe( "A one-line commit message saying what changed." );
+const versionField = z.string().min( 1 );
+const optionalVersionField = versionField.optional().describe( "The version of the file that read_file, read_files or " +
+	"read_folder returned, to make sure that the file has not changed since; omit to edit the file as it is now." );
 const defaultCommitCount = 10;
 const maximumMoveCount = 200;
 const maximumListedFileCount = 30;
@@ -117,8 +123,10 @@ export const listingActionName = "list_actions";
 const listingPreamble = "Call the tool `github` with `action` set to one of the action names below and `parameters` " +
 	"set to an object with the parameters of that action, as described by its JSON schema. " +
 	"Every action that works on files takes the repository as owner/name, and works on its default branch. " +
-	"Every change is a commit. Prefer replace_text and insert_text for small edits; " +
-	"use write_file only to rewrite a whole file, passing the version that read_file returned. " +
+	"Every change is a commit. write_files makes every change to files, to one file or many, in one commit; prefer its " +
+	"operations replace and insert for small edits, and use write only to rewrite a whole file, passing the version " +
+	"that a read returned. Whenever more than one file is involved, use one write_files call for all the changes and one " +
+	"read_files (or read_folder) call for all the reads, instead of one call per file. " +
 	"search returns every line that contains all of the given phrases and none of the excluded ones, always up to " +
 	"date, and says when it cuts the result short; count counts the matching lines and files. " +
 	"find_files returns the paths of the files whose \"field: value\" lines meet conditions (e.g. the open items of the " +
@@ -127,7 +135,8 @@ const listingPreamble = "Call the tool `github` with `action` set to one of the 
 	"conditions. " +
 	"move_file and move_files move files or folders and fix every link to and from them in the same commit; " +
 	"to reorganize, prefer one move_files call over many move_file calls. " +
-	"list_commits and show_commit show what changed when, and by whom.";
+	"list_commits and show_commit show what changed when, and by whom. list_repositories lists the repositories. " +
+	"list_workflow_runs and show_workflow_run show the GitHub Actions runs of a repository, and why a run failed.";
 
 export function createActions( token: string, fetcher: Fetcher, clientName: string | undefined,
 	queries: QueryService = localQueryService( token, fetcher ) ): Action[] {
@@ -246,12 +255,6 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			console.error( error );
 		}
 	}
-	async function writeAndRemember( repository: string, path: string, text: string, version: string | undefined,
-		message: string ): Promise<void> {
-		const sha = await ( await open( repository ) ).writeFile( path, text, version, commitMessageWithTrailer( message, clientName ) );
-		if( isSearchable( path ) )
-			await remember( repository, [ { sha, text } ] );
-	}
 
 	const fromField = z.string().describe( "The file or folder to move, relative to the root of the repository." );
 	const toField = z.string().describe( "Its new path, relative to the root of the repository; for a folder, the new path " +
@@ -270,11 +273,37 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 				return success( lines.length === 0 ? "(empty)" : lines.join( "\n" ) );
 			} ),
 
-		action( "read_file", "Returns the text of a file, preceded by a line with its version; write_file needs that version.",
+		action( "read_file", "Returns the text of a file, preceded by a line with its version; the operation write of " +
+			"write_files needs that version.",
 			z.object( { repository: repositoryField, path: pathField } ),
 			async ( { repository, path } ) => {
 				const file = await ( await open( repository ) ).readFile( repositoryPathFromUserPath( path ) );
 				return success( `version: ${file.version}\n\n${file.text}` );
+			} ),
+
+		action( "read_files", "Returns the text and version of each file of a list, in one call, each after a line " +
+			"\"=== file: <path>\". Use it instead of several read_file calls. If a path is not a file, nothing is read. " +
+			`The files may add up to at most ${maximumReadBytes} bytes; for more, the error gives the size of each file, ` +
+			"so that they can be read in several calls.",
+			z.object( {
+				repository: repositoryField,
+				paths: z.array( pathField ).min( 1 ).max( maximumOperationCount ).describe( "The paths of the files, relative " +
+					`to the root of the repository; at most ${maximumOperationCount}.` )
+			} ),
+			async ( { repository, paths } ) =>
+				success( await readFiles( await open( repository ), paths.map( repositoryPathFromUserPath ) ) ) ),
+
+		action( "read_folder", "Returns the text and version of every text file under a folder, at any depth, in one call, " +
+			"in order of path, each after a line \"=== file: <path>\"; files that are not text by their extension are only " +
+			`named at the end. The files may add up to at most ${maximumReadBytes} bytes; for more, the error gives the ` +
+			"size of each file, so that they can be read with read_files in several calls.",
+			z.object( {
+				repository: repositoryField,
+				path: z.string().describe( "Folder path relative to the root of the repository." )
+			} ),
+			async ( { repository, path } ) => {
+				const folder = path.trim() === "" ? "" : repositoryPathFromUserPath( path );
+				return success( await readFolder( await open( repository ), folder ) );
 			} ),
 
 		action( "search", "Finds every line of the text files of the repository that contains the phrase (or every one of " +
@@ -349,65 +378,65 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 				return success( commitDetail( commit, optionalRepositoryPath( path ) ) );
 			} ),
 
-		action( "create_file", "Creates a new file; fails if the file already exists.",
+		action( "write_files", "Applies a list of operations to files in one commit, all or nothing, in order: create a " +
+			"file, replace the whole text of a file, replace a passage, insert text, delete a file. Use it for every change " +
+			"to files, with a list of one for a single change; prefer replace and insert for small edits, and write only " +
+			"to rewrite a whole file. Several operations may work on the same file, each on the result of the ones before. " +
+			"If any operation fails, or a file changed since the version given for it, or the branch changed while the " +
+			"commit was being made, nothing is committed and the error names the files. " +
+			`At most ${maximumOperationCount} operations, whose texts add up to at most ${maximumWriteBytes} bytes; a ` +
+			"bigger call is refused with the number of bytes it is over, and must be split into several calls.",
 			z.object( {
 				repository: repositoryField,
-				path: pathField,
-				text: z.string().describe( "The whole text of the new file." ),
+				operations: z.array( z.discriminatedUnion( "operation", [
+					z.object( {
+						operation: z.literal( "create" ),
+						path: pathField,
+						text: z.string().describe( "The whole text of the new file." )
+					} ).describe( "Creates a new file; fails if the file already exists." ),
+					z.object( {
+						operation: z.literal( "write" ),
+						path: pathField,
+						text: z.string().describe( "The whole new text of the file." ),
+						version: versionField.describe( "The version that read_file, read_files or read_folder returned." )
+					} ).describe( "Replaces the whole text of an existing file." ),
+					z.object( {
+						operation: z.literal( "replace" ),
+						path: pathField,
+						old_text: z.string().min( 1 ).describe( "The passage to replace, quoted exactly as it is in the file; " +
+							"it must occur exactly once." ),
+						new_text: z.string().describe( "The text that takes its place; empty to delete the passage." ),
+						version: optionalVersionField
+					} ).describe( "Replaces a passage of a file with new text." ),
+					z.object( {
+						operation: z.literal( "insert" ),
+						path: pathField,
+						after_text: z.string().min( 1 ).optional().describe( "The passage after which to insert, quoted exactly; " +
+							"it must occur exactly once. Omit to append at the end of the file." ),
+						text: z.string().min( 1 ).describe( "The text to insert, including any line breaks it needs." ),
+						version: optionalVersionField
+					} ).describe( "Inserts text into a file." ),
+					z.object( {
+						operation: z.literal( "delete" ),
+						path: pathField,
+						version: optionalVersionField
+					} ).describe( "Deletes a file. The deletion is a commit, so it can be undone from the git history." )
+				] ) ).min( 1 ).max( maximumOperationCount ).describe( `The operations, at most ${maximumOperationCount}.` ),
 				message: messageField
 			} ),
-			async ( { repository, path, text, message } ) => {
-				const repositoryPath = repositoryPathFromUserPath( path );
-				await writeAndRemember( repository, repositoryPath, text, undefined, message );
-				return success( `Created "${repositoryPath}".` );
-			} ),
-
-		action( "replace_text", "Replaces a passage of a file with new text. The passage must occur exactly once in the file.",
-			z.object( {
-				repository: repositoryField,
-				path: pathField,
-				old_text: z.string().min( 1 ).describe( "The passage to replace, quoted exactly as it is in the file." ),
-				new_text: z.string().describe( "The text that takes its place; empty to delete the passage." ),
-				message: messageField
-			} ),
-			async ( { repository, path, old_text, new_text, message } ) => {
-				const opened = await open( repository );
-				const file = await opened.readFile( repositoryPathFromUserPath( path ) );
-				const text = textWithReplacement( file.text, file.path, old_text, new_text );
-				await writeAndRemember( repository, file.path, text, file.version, message );
-				return success( `Changed "${file.path}".` );
-			} ),
-
-		action( "insert_text", "Inserts text right after a passage that occurs exactly once in the file, " +
-			"or at the end of the file when no passage is given.",
-			z.object( {
-				repository: repositoryField,
-				path: pathField,
-				after_text: z.string().min( 1 ).optional().describe( "The passage after which to insert, quoted exactly; omit to append." ),
-				text: z.string().min( 1 ).describe( "The text to insert, including any line breaks it needs." ),
-				message: messageField
-			} ),
-			async ( { repository, path, after_text, text, message } ) => {
-				const opened = await open( repository );
-				const file = await opened.readFile( repositoryPathFromUserPath( path ) );
-				const newText = textWithInsertion( file.text, file.path, after_text, text );
-				await writeAndRemember( repository, file.path, newText, file.version, message );
-				return success( `Changed "${file.path}".` );
-			} ),
-
-		action( "write_file", "Replaces the whole text of an existing file. " +
-			"Pass the version that read_file returned; if the file changed since, the write fails.",
-			z.object( {
-				repository: repositoryField,
-				path: pathField,
-				text: z.string().describe( "The whole new text of the file." ),
-				version: z.string().min( 1 ).describe( "The version that read_file returned." ),
-				message: messageField
-			} ),
-			async ( { repository, path, text, version, message } ) => {
-				const repositoryPath = repositoryPathFromUserPath( path );
-				await writeAndRemember( repository, repositoryPath, text, version, message );
-				return success( `Rewrote "${repositoryPath}".` );
+			async ( { repository, operations, message } ) => {
+				const checked: FileOperation[] = operations.map( operation => {
+					const path = repositoryPathFromUserPath( operation.path );
+					switch( operation.operation ) {
+						case "create": return { operation: "create", path, text: operation.text };
+						case "write": return { operation: "write", path, text: operation.text, version: operation.version };
+						case "replace": return { operation: "replace", path, oldText: operation.old_text, newText: operation.new_text, version: operation.version };
+						case "insert": return { operation: "insert", path, afterText: operation.after_text, text: operation.text, version: operation.version };
+						case "delete": return { operation: "delete", path, version: operation.version };
+					}
+				} );
+				return success( await writeFiles( await open( repository ), checked, commitMessageWithTrailer( message, clientName ),
+					blobs => remember( repository, blobs ) ) );
 			} ),
 
 		action( "move_file", `Renames or moves one file or folder. ${linkRules}`,
@@ -432,13 +461,49 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 					blobs => remember( repository, blobs ) );
 			} ),
 
-		action( "delete_file", "Deletes a file. The deletion is a commit, so it can be undone from the git history.",
-			z.object( { repository: repositoryField, path: pathField, message: messageField } ),
-			async ( { repository, path, message } ) => {
+		action( "list_repositories", "Lists the repositories that the token reaches, each with its name as owner/name, whether it is " +
+			"public or private, its description, its default branch, the date of its last push, and whether it is archived " +
+			"or a fork; all of them in one answer.",
+			z.object( {
+				visibility: z.enum( [ "all", "public", "private" ] ).optional().describe( "Which repositories to list; all " +
+					"if omitted." ),
+				name: z.string().optional().describe( "A text that the name of a repository must contain, ignoring case; " +
+					"omit to list all." ),
+				sort: z.enum( [ "name", "pushed" ] ).optional().describe( "\"name\" for alphabetical order, \"pushed\" for " +
+					"the latest push first; \"pushed\" if omitted." )
+			} ),
+			async ( { visibility, name, sort } ) =>
+				success( repositoryListing( await listRepositories( token, fetcher ), visibility ?? "all", name, sort ?? "pushed" ) ) ),
+
+		action( "list_workflow_runs", "Lists the latest GitHub Actions runs of the repository, newest first, each with its " +
+			"id, workflow, title, branch, outcome (passed, failed, in progress and so on) and date.",
+			z.object( {
+				repository: repositoryField,
+				count: z.number().int().min( 1 ).max( maximumRunCount ).optional().describe( "How many runs to list; " +
+					`${defaultRunCount} if omitted, at most ${maximumRunCount}.` ),
+				page: z.number().int().min( 1 ).optional().describe( "1, or omitted, for the latest runs; 2 for the ones " +
+					"before those, and so on." )
+			} ),
+			async ( { repository, count, page } ) => {
+				const runs = await ( await open( repository ) ).listWorkflowRuns( count ?? defaultRunCount, page ?? 1 );
+				return success( runs.length === 0 ? "No workflow runs found." : runListing( runs ) );
+			} ),
+
+		action( "show_workflow_run", "Shows one GitHub Actions run: its outcome, its jobs and their outcomes, the failed " +
+			"steps, and for each failed job the last lines of the log of the step that failed. Ask for more lines only when " +
+			"the ones shown do not explain the failure.",
+			z.object( {
+				repository: repositoryField,
+				id: z.number().int().min( 1 ).describe( "The id of the run, as list_workflow_runs returned it." ),
+				lines: z.number().int().min( 1 ).max( maximumLogLineCount ).optional().describe( "How many lines of each log " +
+					`to show; ${defaultLogLineCount} if omitted, at most ${maximumLogLineCount}.` )
+			} ),
+			async ( { repository, id, lines } ) => {
 				const opened = await open( repository );
-				const file = await opened.readFile( repositoryPathFromUserPath( path ) );
-				await opened.deleteFile( file.path, file.version, commitMessageWithTrailer( message, clientName ) );
-				return success( `Deleted "${file.path}".` );
+				const [ run, jobs ] = await Promise.all( [ opened.readWorkflowRun( id ), opened.listRunJobs( id ) ] );
+				const failedJobs = jobs.filter( job => job.conclusion === "failure" ).slice( 0, maximumLoggedJobCount );
+				const logs = new Map( await Promise.all( failedJobs.map( async job => [ job.id, await opened.readJobLog( job.id ) ] as const ) ) );
+				return success( runDetail( run, jobs, logs, lines ?? defaultLogLineCount ) );
 			} ),
 
 		// [Claude] Offer no action that deletes a repository, by design; the git history cannot undo that.

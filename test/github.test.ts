@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { ToolFailure } from "../src/failure.ts";
-import { createRepository, GitHubRepository, type Fetcher } from "../src/github.ts";
+import { createRepository, GitHubRepository, listRepositories, type Fetcher } from "../src/github.ts";
 
 interface RecordedRequest {
 	url: string;
@@ -54,25 +54,47 @@ describe( "GitHubRepository", () => {
 		expect( await repository( fetcher ).tryReadFile( "nope.md" ) ).toBeUndefined();
 	} );
 
-	test( "writes with the version it started from", async () => {
-		const { fetcher, requests } = scriptedFetcher( [ json( 200, { content: { sha: "def" } } ) ] );
-		const version = await repository( fetcher ).writeFile( "a b.md", "é", "abc", "Change" );
-		expect( version ).toBe( "def" );
-		expect( requests[0] ).toEqual( {
-			url: "https://api.github.com/repos/owner/repository/contents/a%20b.md",
-			method: "PUT",
-			body: { message: "Change", content: base64( "é" ), branch: "master", sha: "abc" }
-		} );
+	test( "lists every repository of the account, page by page", async () => {
+		const entry = ( index: number ) => ( { full_name: `owner/r${index}`, private: index % 2 === 0, description: null,
+			default_branch: "master", pushed_at: "2026-12-01T10:00:00Z", archived: false, fork: false } );
+		const { fetcher, requests } = scriptedFetcher( [
+			json( 200, Array.from( { length: 100 }, ( _, i ) => entry( i ) ) ),
+			json( 200, [ entry( 100 ) ] )
+		] );
+		const repositories = await listRepositories( "token", fetcher );
+		expect( repositories ).toHaveLength( 101 );
+		expect( repositories[100] ).toEqual( { fullName: "owner/r100", isPrivate: true, description: undefined,
+			defaultBranch: "master", pushedAt: "2026-12-01T10:00:00Z", isArchived: false, isFork: false } );
+		expect( requests.map( request => request.url ) ).toEqual( [
+			"https://api.github.com/user/repos?affiliation=owner&per_page=100&page=1",
+			"https://api.github.com/user/repos?affiliation=owner&per_page=100&page=2"
+		] );
 	} );
 
-	test( "refuses to overwrite a file that changed since it was read", async () => {
-		const { fetcher } = scriptedFetcher( [ json( 409, { message: "conflict" } ) ] );
-		await expect( repository( fetcher ).writeFile( "a.md", "x", "old", "Change" ) ).rejects.toThrow( /changed since it was read/ );
+	test( "lists the workflow runs of the repository", async () => {
+		const { fetcher, requests } = scriptedFetcher( [ json( 200, { workflow_runs: [ { id: 7, name: "CI", display_title: "Fix",
+			head_branch: "master", event: "push", status: "completed", conclusion: "failure", head_sha: "abcdef1234",
+			created_at: "2026-12-10T09:00:00Z", updated_at: "2026-12-10T09:05:00Z", run_attempt: 1, html_url: "https://github.com/x" } ] } ) ] );
+		const runs = await repository( fetcher ).listWorkflowRuns( 5, 2 );
+		expect( runs[0]?.conclusion ).toBe( "failure" );
+		expect( requests[0]?.url ).toBe( "https://api.github.com/repos/owner/repository/actions/runs?per_page=5&page=2" );
 	} );
 
-	test( "refuses to create a file that exists", async () => {
-		const { fetcher } = scriptedFetcher( [ json( 422, { message: "sha wasn't supplied" } ) ] );
-		await expect( repository( fetcher ).writeFile( "a.md", "x", undefined, "Create" ) ).rejects.toThrow( /already exists/ );
+	test( "follows the redirect of a job log by hand, without the token", async () => {
+		const requests: { url: string; init: RequestInit | undefined }[] = [];
+		const responses = [
+			new Response( null, { status: 302, headers: { Location: "https://storage.example/log?sig=1" } } ),
+			new Response( "the log", { status: 200 } )
+		];
+		const fetcher: Fetcher = async ( input, init ) => {
+			requests.push( { url: input, init } );
+			return responses.shift()!;
+		};
+		expect( await repository( fetcher ).readJobLog( 42 ) ).toBe( "the log" );
+		expect( requests[0]?.url ).toBe( "https://api.github.com/repos/owner/repository/actions/jobs/42/logs" );
+		expect( requests[0]?.init?.redirect ).toBe( "manual" );
+		expect( requests[1]?.url ).toBe( "https://storage.example/log?sig=1" );
+		expect( requests[1]?.init?.headers ).toBeUndefined();
 	} );
 
 	test( "commits several changes at once without forcing the branch", async () => {
@@ -243,6 +265,7 @@ describe( "GitHubRepository", () => {
 	test( "names the GitHub request ID of a failed write", async () => {
 		const failure = new Response( "", { status: 500, headers: { "X-GitHub-Request-Id": "ABCD:1234" } } );
 		const { fetcher } = scriptedFetcher( [ failure ] );
-		await expect( repository( fetcher ).writeFile( "a.md", "x", "abc", "Change" ) ).rejects.toThrow( /HTTP 500 \(GitHub request ID ABCD:1234\)/ );
+		await expect( repository( fetcher ).commitChanges( "c1", "t1", [ { path: "a.md", mode: "100644", content: "x" } ], "Change" ) )
+			.rejects.toThrow( /HTTP 500 \(GitHub request ID ABCD:1234\)/ );
 	} );
 } );
