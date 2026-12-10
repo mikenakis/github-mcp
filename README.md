@@ -16,7 +16,10 @@ replace, insert, delete) in one commit through the Git Data API, all or nothing:
 that it started from, checks the version given for each file, and if a file or the branch changed in between, it
 commits nothing and names the files. One call may carry at most 1,000,000 bytes of text. `read_files` and
 `read_folder` read many files in one call, at most 80,000 bytes, about what claude.ai and Claude Code accept as one
-tool result. `list_repositories` lists the repositories of the account of the token; `list_workflow_runs` and
+tool result. `list_files` lists the files and folders directly under a folder, or, with `recurse`, every file and
+folder under it at any depth, binary files included, in one request (GitHub's recursive tree of `branch:folder`, or
+of the branch for the whole repository), so that it finds files that `search` cannot, such as icons; a listing longer
+than 80,000 bytes shows only its first entries, after a line `TRUNCATED:` with the totals. `list_repositories` lists the repositories of the account of the token; `list_workflow_runs` and
 `show_workflow_run` (`src/workflows.ts`) show GitHub Actions runs and the end of the log of a failed step.
 
 The read-only actions over a whole repository (`search`, `count`, `find_files` and `count_files`) run in a Durable

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { maximumReadBytes, maximumWriteBytes, readFiles, readFolder, writeFiles, type FileOperation } from "../src/files.ts";
+import { listing, maximumReadBytes, maximumWriteBytes, readFiles, readFolder, writeFiles, type FileOperation } from "../src/files.ts";
 import { GitHubRepository, type Fetcher } from "../src/github.ts";
 
 function json( status: number, body: unknown ): Response {
@@ -169,5 +169,20 @@ describe( "readFiles and readFolder", () => {
 	test( "reports a folder that does not exist", async () => {
 		const { repository } = fakeGitHub( files );
 		await expect( readFolder( repository, "nope" ) ).rejects.toThrow( /There is no folder "nope"/ );
+	} );
+} );
+
+describe( "listing", () => {
+	test( "lists one entry per line, each folder with a trailing slash", () => {
+		expect( listing( [ { path: "a", kind: "directory" }, { path: "a/b.ico", kind: "file" } ] ) ).toBe( "a/\na/b.ico" );
+		expect( listing( [] ) ).toBe( "(empty)" );
+	} );
+
+	test( "shows only the first entries of a listing too long for one answer, with the totals", () => {
+		const entries = Array.from( { length: 10_000 }, ( _, i ) => ( { path: `folder/file ${i}.md`, kind: "file" as const } ) );
+		const text = listing( [ { path: "folder", kind: "directory" }, ...entries ] );
+		expect( new TextEncoder().encode( text ).length ).toBeLessThanOrEqual( maximumReadBytes );
+		expect( text ).toMatch( /^TRUNCATED: there are 10000 files and 1 folders, / );
+		expect( text ).toContain( "\n\nfolder/\nfolder/file 0.md\n" );
 	} );
 } );

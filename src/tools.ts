@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod";
 import { ToolFailure } from "./failure.ts";
 import { fieldQueryProblem, fieldTests, type FieldQuery } from "./field-search.ts";
-import { maximumOperationCount, maximumReadBytes, maximumWriteBytes, readFiles, readFolder, writeFiles, type FileOperation } from "./files.ts";
+import { listing, maximumOperationCount, maximumReadBytes, maximumWriteBytes, readFiles, readFolder, writeFiles, type FileOperation } from "./files.ts";
 import { createRepository, gitBlobSha, GitHubRepository, listRepositories, maximumCommitCount, type Fetcher, type TreeChange } from "./github.ts";
 import { commitDetail, commitListing } from "./history.ts";
 import { isNote, planMoves, type Move } from "./links.ts";
@@ -261,16 +261,21 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 		"of the folder itself." );
 
 	return [
-		action( "list_files", "Lists the files and folders directly under a folder of the repository.",
+		action( "list_files", "Lists the files and folders directly under a folder of the repository, one per line, each " +
+			"folder with a trailing \"/\"; with recurse, every file and folder under it at any depth, binary files included " +
+			"(with an empty path, the whole repository in one call). Use recurse to find files that search cannot, such as " +
+			`images and icons. A listing longer than ${maximumReadBytes} bytes shows only its first entries, after a line ` +
+			"starting with \"TRUNCATED:\" that gives the totals.",
 			z.object( {
 				repository: repositoryField,
-				path: z.string().describe( "Folder path relative to the root of the repository; empty for the root." )
+				path: z.string().describe( "Folder path relative to the root of the repository; empty for the root." ),
+				recurse: z.boolean().optional().describe( "True to list everything under the folder at any depth, instead " +
+					"of only what is directly under it." )
 			} ),
-			async ( { repository, path } ) => {
+			async ( { repository, path, recurse } ) => {
 				const folder = path.trim() === "" ? "" : repositoryPathFromUserPath( path );
-				const entries = await ( await open( repository ) ).listDirectory( folder );
-				const lines = entries.map( entry => entry.kind === "directory" ? `${entry.path}/` : entry.path );
-				return success( lines.length === 0 ? "(empty)" : lines.join( "\n" ) );
+				const opened = await open( repository );
+				return success( listing( recurse === true ? await opened.listTree( folder ) : await opened.listDirectory( folder ) ) );
 			} ),
 
 		action( "read_file", "Returns the text of a file, preceded by a line with its version; the operation write of " +

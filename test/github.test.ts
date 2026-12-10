@@ -144,6 +144,37 @@ describe( "GitHubRepository", () => {
 		] );
 	} );
 
+	test( "lists every file and folder under a folder, at any depth, in order of path", async () => {
+		const { fetcher, requests } = scriptedFetcher( [ json( 200, { sha: "t", truncated: false, tree: [
+			{ path: "z.md", mode: "100644", type: "blob", sha: "s1" },
+			{ path: "icons", mode: "040000", type: "tree", sha: "d" },
+			{ path: "icons/app.ico", mode: "100644", type: "blob", sha: "s2" }
+		] } ) ] );
+		expect( await repository( fetcher ).listTree( "My Docs" ) ).toEqual( [
+			{ path: "My Docs/icons", kind: "directory" },
+			{ path: "My Docs/icons/app.ico", kind: "file" },
+			{ path: "My Docs/z.md", kind: "file" }
+		] );
+		expect( requests[0]?.url ).toBe( "https://api.github.com/repos/owner/repository/git/trees/master%3AMy%20Docs?recursive=1" );
+	} );
+
+	test( "lists the whole repository from the branch", async () => {
+		const { fetcher, requests } = scriptedFetcher( [ json( 200, { sha: "t", truncated: false, tree: [
+			{ path: "a.png", mode: "100644", type: "blob", sha: "s1" }
+		] } ) ] );
+		expect( await repository( fetcher ).listTree( "" ) ).toEqual( [ { path: "a.png", kind: "file" } ] );
+		expect( requests[0]?.url ).toBe( "https://api.github.com/repos/owner/repository/git/trees/master?recursive=1" );
+	} );
+
+	test( "reports a missing folder, a file, and a tree too big for GitHub to list", async () => {
+		const missing = scriptedFetcher( [ json( 404, { message: "Not Found" } ) ] );
+		await expect( repository( missing.fetcher ).listTree( "nope" ) ).rejects.toThrow( /There is no directory "nope"/ );
+		const file = scriptedFetcher( [ json( 422, { message: "Invalid object requested." } ) ] );
+		await expect( repository( file.fetcher ).listTree( "a.md" ) ).rejects.toThrow( /is a file/ );
+		const huge = scriptedFetcher( [ json( 200, { sha: "t", truncated: true, tree: [] } ) ] );
+		await expect( repository( huge.fetcher ).listTree( "" ) ).rejects.toThrow( /one at a time/ );
+	} );
+
 	test( "reads the texts of files through GraphQL, once per blob, leaving out binary files", async () => {
 		const { fetcher, requests } = scriptedFetcher( [ json( 200, { data: { repository: {
 			b0: { text: "one", isBinary: false, isTruncated: false },

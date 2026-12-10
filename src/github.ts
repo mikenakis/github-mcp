@@ -423,6 +423,30 @@ export class GitHubRepository {
 	}
 
 	/**
+	 * [Claude] Returns every file and folder under the folder, at any depth, binary files included, in order of path, in
+	 * one request.
+	 * The tree-ish `branch:folder` names the tree of the folder, so GitHub lists only that folder instead of the whole
+	 * repository, and the paths it returns are relative to the folder.
+	 */
+	async listTree( path: string ): Promise<DirectoryEntry[]> {
+		const treeish = path === "" ? this.#branch : `${this.#branch}:${path}`;
+		const response = await this.#request( "GET", `/git/trees/${encodeURIComponent( treeish )}?recursive=1` );
+		if( response.status === 404 )
+			throw new ToolFailure( `There is no directory "${path}".` );
+		if( response.status === 422 )
+			throw new ToolFailure( `"${path}" is a file, not a directory.` );
+		await this.#requireSuccess( response, `list "${path}"` );
+		const body = await response.json() as { truncated: boolean; tree: { path: string; type: string }[] };
+		if( body.truncated )
+			throw new ToolFailure( `"${path === "" ? `${this.#owner}/${this.#name}` : path}" holds more files than GitHub lists ` +
+				"in one tree; list its folders one at a time." );
+		const prefix = path === "" ? "" : `${path}/`;
+		return body.tree
+			.map( entry => ( { path: prefix + entry.path, kind: entry.type === "tree" ? "directory" as const : "file" as const } ) )
+			.sort( ( a, b ) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0 );
+	}
+
+	/**
 	 * [Claude] Returns the latest commit of the branch with every path in its tree, in two requests.
 	 */
 	async snapshot(): Promise<Snapshot> {

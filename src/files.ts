@@ -2,7 +2,7 @@
  * [Claude] Reads several files in one call, and applies a list of changes to several files in one commit.
  */
 import { ToolFailure } from "./failure.ts";
-import { BranchMovedFailure, gitBlobSha, GitHubRepository, type Snapshot, type TreeChange, type TreeFile } from "./github.ts";
+import { BranchMovedFailure, gitBlobSha, GitHubRepository, type DirectoryEntry, type Snapshot, type TreeChange, type TreeFile } from "./github.ts";
 import type { NewBlob } from "./queries.ts";
 import { isSearchable } from "./search.ts";
 import { textWithInsertion, textWithReplacement } from "./text.ts";
@@ -276,4 +276,33 @@ export async function readFolder( repository: GitHubRepository, folder: string )
 	if( others.length > 0 )
 		sections.push( `=== not read, not text files:\n${others.map( file => file.path ).join( "\n" )}` );
 	return sections.join( "\n\n" );
+}
+
+/**
+ * [Claude] Returns the entries one per line, each folder with a trailing "/".
+ * A listing longer than `maximumReadBytes` would arrive cut off, so only the first lines that fit are returned, after a
+ * line starting with "TRUNCATED:" that gives the totals.
+ */
+export function listing( entries: readonly DirectoryEntry[] ): string {
+	if( entries.length === 0 )
+		return "(empty)";
+	const lines = entries.map( entry => entry.kind === "directory" ? `${entry.path}/` : entry.path );
+	const text = lines.join( "\n" );
+	if( byteLength( text ) <= maximumReadBytes )
+		return text;
+	// [Claude] Reserve room for the notice, whose length depends only on the numbers in it.
+	const budget = maximumReadBytes - 500;
+	let used = 0;
+	let shown = 0;
+	for( const line of lines ) {
+		used += byteLength( line ) + 1;
+		if( used > budget )
+			break;
+		shown++;
+	}
+	const folderCount = entries.filter( entry => entry.kind === "directory" ).length;
+	const notice = `TRUNCATED: there are ${entries.length - folderCount} files and ${folderCount} folders, which take ` +
+		`${byteLength( text )} bytes to list, more than the ${maximumReadBytes} that one answer can carry; only the first ` +
+		`${shown} entries are shown. List the folders under it one at a time.`;
+	return `${notice}\n\n${lines.slice( 0, shown ).join( "\n" )}`;
 }
