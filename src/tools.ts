@@ -370,7 +370,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			`It lists at most ${maximumMatchCount} paths; when there are more, the result starts with "TRUNCATED:". ` +
 			"Example, the open tasks of John Smith without the tag errands that are due by 2026-12-03, soonest " +
 			"first: folder \"docs\", conditions [{field: \"assignee\", test: \"equals\", value: \"John Smith\"}, " +
-			"{field: \"tags\", list: true, test: \"matches\", value: \"^errands(/|$)\", not: true}, {field: \"finished\", " +
+			"{field: \"tags\", list: true, test: \"matches\", value: \"^errands(/|$)\", not: true}, {field: \"completed\", " +
 			"test: \"missing\"}, {field: \"due\", test: \"greater\", value: \"2026-12-03\", not: true}], sort [{field: " +
 			"\"due\"}]; the expression catches the tag errands and the tags nested under it, such as " +
 			"\"errands/kind/bank\", which equals would miss, but not a tag such as \"no-errands\".",

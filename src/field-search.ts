@@ -49,7 +49,7 @@ function folded( text: string, caseInsensitive: boolean ): string {
 
 /**
  * [Claude] Returns the values of the field in the lines, trimmed, in order; a blank value is no value, so that a field
- * left blank, such as an empty `finished:`, compares like a missing one instead of as less than every value.
+ * left blank, such as an empty `completed:`, compares like a missing one instead of as less than every value.
  */
 function fieldValues( lines: readonly string[], selector: FieldSelector ): string[] {
 	const field = folded( selector.field, selector.caseInsensitive );

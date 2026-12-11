@@ -2,9 +2,9 @@ import { describe, expect, test } from "vitest";
 import { countFilesResult, fieldQueryProblem, findFiles, findFilesResult, type FieldCondition, type SortKey } from "../src/field-search.ts";
 import { maximumMatchCount } from "../src/search.ts";
 
-function item( assignee: string, tags: string[], due: string, priority: string, finished = "" ): string {
+function item( assignee: string, tags: string[], due: string, priority: string, completed = "" ): string {
 	return [ "---", `priority: ${priority}`, "tags:", ...tags.map( tag => `  - ${tag}` ), `assignee: ${assignee}`, `due: ${due}`,
-		`finished: ${finished}`, "---", "# Title", "", "Some text." ].join( "\r\n" );
+		`completed: ${completed}`, "---", "# Title", "", "Some text." ].join( "\r\n" );
 }
 
 const texts = new Map( [
@@ -43,8 +43,8 @@ describe( "findFiles", () => {
 	} );
 
 	test( "treats a blank value as no value, and keeps files without the field under not", () => {
-		expect( find( condition( "finished", "missing" ) ) ).toEqual( [ "a.md", "b.md", "c.md", "e.md", "f.txt" ] );
-		expect( find( condition( "finished", "missing", undefined, { not: true } ) ) ).toEqual( [ "d.md" ] );
+		expect( find( condition( "completed", "missing" ) ) ).toEqual( [ "a.md", "b.md", "c.md", "e.md", "f.txt" ] );
+		expect( find( condition( "completed", "missing", undefined, { not: true } ) ) ).toEqual( [ "d.md" ] );
 		expect( find( condition( "due", "greater", "2026-12-03", { not: true } ) ) )
 			.toEqual( [ "b.md", "c.md", "d.md", "e.md", "f.txt" ] );
 	} );
