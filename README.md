@@ -1,8 +1,8 @@
 # GitHub MCP
 
 A remote MCP server, running as a Cloudflare Worker at `https://github-mcp.example.com/mcp`, that lets AI apps such as
-claude.ai read and edit the text files of the GitHub repositories of the token. Every change is a commit authored by the owner of the token,
-with a `Co-Authored-By:` line naming the app that made it.
+claude.ai read and edit the text files of the GitHub repositories of the token. Every change is a commit authored by the app
+that made it, with a `Co-Authored-By:` line that also names the app.
 
 The server offers one tool, `github`, which takes the name of an action and the parameters of that action. The action
 `list_actions` describes all the others (`read_files`, `write_files`, `search`, `move_files`, `list_commits` and so on).

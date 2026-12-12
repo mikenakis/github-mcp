@@ -1,4 +1,5 @@
 import { assert, ToolFailure } from "./failure.ts";
+import type { CommitDescription, Signature } from "./github.ts";
 
 /**
  * [Claude] Returns the path in canonical form (forward slashes, no leading or trailing slash), or throws if it is
@@ -55,32 +56,41 @@ export function textWithInsertion( text: string, path: string, anchorPassage: st
 }
 
 /**
- * [Claude] Maps the `client_name` that known MCP clients register with to the co-author they are credited as.
+ * [Claude] Maps the `client_name` that known MCP clients register with to the app that they are credited as.
  * [Claude] Getting Claude Code and Voice Claude to register with these names is still to be worked out.
  */
-const knownCoAuthors: ReadonlyMap<string, string> = new Map( [
-	[ "claude.code", "Claude Code <claude.code@example.com>" ],
-	[ "voice.claude", "Voice Claude <voice.claude@example.com>" ]
+const knownApps: ReadonlyMap<string, Signature> = new Map( [
+	[ "claude.code", { name: "Claude Code", email: "claude.code@example.com" } ],
+	[ "voice.claude", { name: "Voice Claude", email: "voice.claude@example.com" } ]
 ] );
 
-const unknownCoAuthor = "Unknown <unknown@example.com>";
+const unknownApp: Signature = { name: "Unknown", email: "unknown@example.com" };
 
-export function coAuthorFromClientName( clientName: string | undefined ): string {
+/**
+ * [Claude] Returns the name and address of the app that registered with the `client_name`, which its commits name as
+ * author and co-author.
+ */
+export function appFromClientName( clientName: string | undefined ): Signature {
 	const name = ( clientName ?? "" ).replace( /[<>]/g, "" ).replace( /\s+/g, " " ).trim();
 	if( name === "" )
-		return unknownCoAuthor;
-	const known = knownCoAuthors.get( name.toLowerCase() );
+		return unknownApp;
+	const known = knownApps.get( name.toLowerCase() );
 	if( known !== undefined )
 		return known;
 	const localPart = name.toLowerCase().replace( /[^a-z0-9]+/g, "-" ).replace( /^-+|-+$/g, "" );
 	if( localPart === "" )
-		return unknownCoAuthor;
-	return `${name} <${localPart}@example.com>`;
+		return unknownApp;
+	return { name, email: `${localPart}@example.com` };
 }
 
-export function commitMessageWithTrailer( message: string, clientName: string | undefined ): string {
+/**
+ * [Claude] Returns the commit that the app makes with the message: authored by the app, with a `Co-Authored-By:` line
+ * that also names the app, as the commits of Claude Code do.
+ */
+export function commitFromMessage( message: string, clientName: string | undefined ): CommitDescription {
 	const summary = message.trim();
 	if( summary === "" )
 		throw new ToolFailure( "The commit message is empty. Say briefly what changed." );
-	return `${summary}\n\nCo-Authored-By: ${coAuthorFromClientName( clientName )}\n`;
+	const app = appFromClientName( clientName );
+	return { message: `${summary}\n\nCo-Authored-By: ${app.name} <${app.email}>\n`, author: app };
 }

@@ -346,9 +346,15 @@ function workflowRunFromGitHubRun( run: GitHubWorkflowRun ): WorkflowRun {
 	};
 }
 
+/** [Claude] The name and email address of a person or app, as a commit names its author. */
+export type Signature = { name: string; email: string };
+
+/** [Claude] The message and the author of a commit to make. */
+export type CommitDescription = { message: string; author: Signature };
+
 /**
  * [Claude] Reads and writes the files of one GitHub repository on one branch, through the GitHub REST API.
- * Every write is one commit, authored by the owner of the token.
+ * Every write is one commit, authored by the author that the caller gives; GitHub makes the author the committer too.
  */
 export class GitHubRepository {
 	readonly #token: string;
@@ -533,14 +539,15 @@ export class GitHubRepository {
 	 * Contents API changes only one file per commit.
 	 * The branch is updated without force, so a commit that landed in between makes this fail instead of losing it.
 	 */
-	async commitChanges( parentCommit: string, baseTree: string, changes: TreeChange[], message: string ): Promise<void> {
+	async commitChanges( parentCommit: string, baseTree: string, changes: TreeChange[], commit: CommitDescription ): Promise<void> {
 		assert( changes.length > 0 );
 		const tree = await this.#json<{ sha: string }>( "POST", "/git/trees", {
 			base_tree: baseTree,
 			tree: changes.map( change => ( { ...change, type: "blob" } ) )
 		}, "build the new tree" );
-		const commit = await this.#json<{ sha: string }>( "POST", "/git/commits", { message, tree: tree.sha, parents: [ parentCommit ] }, "create the commit" );
-		const response = await this.#request( "PATCH", `/git/refs/heads/${encodeURIComponent( this.#branch )}`, { sha: commit.sha, force: false } );
+		const created = await this.#json<{ sha: string }>( "POST", "/git/commits",
+			{ message: commit.message, author: commit.author, tree: tree.sha, parents: [ parentCommit ] }, "create the commit" );
+		const response = await this.#request( "PATCH", `/git/refs/heads/${encodeURIComponent( this.#branch )}`, { sha: created.sha, force: false } );
 		if( response.status === 422 )
 			throw new BranchMovedFailure();
 		await this.#requireSuccess( response, "update the branch" );

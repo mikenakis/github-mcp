@@ -2,7 +2,7 @@
  * [Claude] Reads several files in one call, and applies a list of changes to several files in one commit.
  */
 import { ToolFailure } from "./failure.ts";
-import { BranchMovedFailure, gitBlobSha, GitHubRepository, type DirectoryEntry, type Snapshot, type TreeChange, type TreeFile } from "./github.ts";
+import { BranchMovedFailure, gitBlobSha, GitHubRepository, type CommitDescription, type DirectoryEntry, type Snapshot, type TreeChange, type TreeFile } from "./github.ts";
 import type { NewBlob } from "./queries.ts";
 import { isSearchable } from "./search.ts";
 import { textWithInsertion, textWithReplacement } from "./text.ts";
@@ -77,7 +77,7 @@ function creationProblem( snapshot: Snapshot, path: string ): string | undefined
  * started, and returns the report; if any operation fails, or a file or the branch changed in between, it commits
  * nothing and fails, naming the files.
  */
-export async function writeFiles( repository: GitHubRepository, operations: readonly FileOperation[], message: string,
+export async function writeFiles( repository: GitHubRepository, operations: readonly FileOperation[], commit: CommitDescription,
 	remember: ( blobs: NewBlob[] ) => Promise<void> = async () => {} ): Promise<string> {
 	const totalBytes = operations.reduce( ( sum, operation ) => sum + operationTexts( operation ).reduce( ( s, text ) => s + byteLength( text ), 0 ), 0 );
 	if( totalBytes > maximumWriteBytes )
@@ -181,7 +181,7 @@ export async function writeFiles( repository: GitHubRepository, operations: read
 		throw new ToolFailure( "The operations cancel each other out, so there is nothing to commit." );
 
 	try {
-		await repository.commitChanges( snapshot.commit, snapshot.tree, changes, message );
+		await repository.commitChanges( snapshot.commit, snapshot.tree, changes, commit );
 	} catch( error ) {
 		if( !( error instanceof BranchMovedFailure ) )
 			throw error;

@@ -103,7 +103,7 @@ describe( "GitHubRepository", () => {
 			{ path: "new.md", mode: "100644", sha: "blob" },
 			{ path: "old.md", mode: "100644", sha: null },
 			{ path: "other.md", mode: "100644", content: "[x](new.md)" }
-		], "Move" );
+		], { message: "Move", author: { name: "A", email: "a@x" } } );
 		expect( requests.map( request => request.method ) ).toEqual( [ "POST", "POST", "PATCH" ] );
 		expect( requests[0]?.body ).toEqual( {
 			base_tree: "t1",
@@ -113,13 +113,13 @@ describe( "GitHubRepository", () => {
 				{ path: "other.md", mode: "100644", type: "blob", content: "[x](new.md)" }
 			]
 		} );
-		expect( requests[1]?.body ).toEqual( { message: "Move", tree: "t2", parents: [ "c1" ] } );
+		expect( requests[1]?.body ).toEqual( { message: "Move", author: { name: "A", email: "a@x" }, tree: "t2", parents: [ "c1" ] } );
 		expect( requests[2]?.body ).toEqual( { sha: "c2", force: false } );
 	} );
 
 	test( "reports a branch that moved during a commit", async () => {
 		const { fetcher } = scriptedFetcher( [ json( 201, { sha: "t2" } ), json( 201, { sha: "c2" } ), json( 422, { message: "not a fast forward" } ) ] );
-		await expect( repository( fetcher ).commitChanges( "c1", "t1", [ { path: "a.md", mode: "100644", sha: null } ], "Delete" ) )
+		await expect( repository( fetcher ).commitChanges( "c1", "t1", [ { path: "a.md", mode: "100644", sha: null } ], { message: "Delete", author: { name: "A", email: "a@x" } } ) )
 			.rejects.toThrow( /Nothing was changed/ );
 	} );
 
@@ -296,7 +296,7 @@ describe( "GitHubRepository", () => {
 	test( "names the GitHub request ID of a failed write", async () => {
 		const failure = new Response( "", { status: 500, headers: { "X-GitHub-Request-Id": "ABCD:1234" } } );
 		const { fetcher } = scriptedFetcher( [ failure ] );
-		await expect( repository( fetcher ).commitChanges( "c1", "t1", [ { path: "a.md", mode: "100644", content: "x" } ], "Change" ) )
+		await expect( repository( fetcher ).commitChanges( "c1", "t1", [ { path: "a.md", mode: "100644", content: "x" } ], { message: "Change", author: { name: "A", email: "a@x" } } ) )
 			.rejects.toThrow( /HTTP 500 \(GitHub request ID ABCD:1234\)/ );
 	} );
 } );

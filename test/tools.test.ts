@@ -31,7 +31,7 @@ describe( "moveAndCommit", () => {
 			return responses.shift()!;
 		};
 		const repository = new GitHubRepository( "token", "owner", "repository", "master", fetcher );
-		const result = await moveAndCommit( repository, [ { from: "a.md", to: "b.md" }, { from: "b.md", to: "a.md" } ], "Swap" );
+		const result = await moveAndCommit( repository, [ { from: "a.md", to: "b.md" }, { from: "b.md", to: "a.md" } ], { message: "Swap", author: { name: "A", email: "a@x" } } );
 		expect( result.isError ).toBeUndefined();
 		const tree = ( bodies[3] as { tree: unknown[] } ).tree;
 		expect( tree ).toEqual( expect.arrayContaining( [

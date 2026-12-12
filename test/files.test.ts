@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { listing, maximumReadBytes, maximumWriteBytes, readFiles, readFolder, writeFiles, type FileOperation } from "../src/files.ts";
-import { GitHubRepository, type Fetcher } from "../src/github.ts";
+import { GitHubRepository, type CommitDescription, type Fetcher } from "../src/github.ts";
 
 function json( status: number, body: unknown ): Response {
 	return new Response( JSON.stringify( body ), { status, headers: { "Content-Type": "application/json" } } );
@@ -52,6 +52,10 @@ function fakeGitHub( files: FakeFile[], options: { branchMoved?: boolean; headAf
 	return { repository: new GitHubRepository( "token", "owner", "repository", "master", fetcher ), requests };
 }
 
+function commit( message: string ): CommitDescription {
+	return { message, author: { name: "A", email: "a@x" } };
+}
+
 function committedTree( requests: { url: string; body: unknown }[] ): unknown[] | undefined {
 	return ( requests.find( request => request.url.endsWith( "/git/trees" ) )?.body as { tree: unknown[] } | undefined )?.tree;
 }
@@ -73,7 +77,7 @@ describe( "writeFiles", () => {
 			{ operation: "write", path: "run.sh", text: "echo hi\n", version: "sr" },
 			{ operation: "delete", path: "b.md", version: undefined }
 		];
-		const report = await writeFiles( repository, operations, "Many", async blobs => { remembered.push( ...blobs.map( blob => blob.text ) ); } );
+		const report = await writeFiles( repository, operations, commit( "Many" ), async blobs => { remembered.push( ...blobs.map( blob => blob.text ) ); } );
 		expect( report ).toBe( "Committed 4 files in one commit: created \"new/c.md\"; changed \"a.md\", \"run.sh\"; deleted \"b.md\"." );
 		expect( committedTree( requests ) ).toEqual( expect.arrayContaining( [
 			{ path: "new/c.md", mode: "100644", type: "blob", content: "sea\n" },
@@ -82,7 +86,7 @@ describe( "writeFiles", () => {
 			{ path: "b.md", mode: "100644", type: "blob", sha: null }
 		] ) );
 		expect( committedTree( requests ) ).toHaveLength( 4 );
-		expect( requests.find( request => request.url.endsWith( "/git/commits" ) )?.body ).toEqual( { message: "Many", tree: "t2", parents: [ "c1" ] } );
+		expect( requests.find( request => request.url.endsWith( "/git/commits" ) )?.body ).toEqual( { message: "Many", author: { name: "A", email: "a@x" }, tree: "t2", parents: [ "c1" ] } );
 		expect( remembered.sort() ).toEqual( [ "echo hi\n", "one\n2\nthree\n", "sea\n" ] );
 	} );
 
@@ -95,7 +99,7 @@ describe( "writeFiles", () => {
 			{ operation: "delete", path: "nope.md", version: undefined },
 			{ operation: "create", path: "a.md/inside.md", text: "x" }
 		];
-		const failure = writeFiles( repository, operations, "Bad" );
+		const failure = writeFiles( repository, operations, commit( "Bad" ) );
 		await expect( failure ).rejects.toThrow( /Nothing was committed/ );
 		await expect( failure ).rejects.toThrow( /"a\.md" already exists/ );
 		await expect( failure ).rejects.toThrow( /passage was not found in "run\.sh"/ );
@@ -107,19 +111,19 @@ describe( "writeFiles", () => {
 
 	test( "names the files that changed when the branch moved during the commit", async () => {
 		const { repository } = fakeGitHub( files, { branchMoved: true, headAfter: [ { path: "a.md", sha: "sa2", text: "new" }, files[1]!, files[2]! ] } );
-		await expect( writeFiles( repository, [ { operation: "write", path: "a.md", text: "x", version: "sa" } ], "Race" ) )
+		await expect( writeFiles( repository, [ { operation: "write", path: "a.md", text: "x", version: "sa" } ], commit( "Race" ) ) )
 			.rejects.toThrow( /These files changed while the commit was being made: "a\.md"\. Nothing was committed/ );
 	} );
 
 	test( "says to call again when the branch moved but none of its files changed", async () => {
 		const { repository } = fakeGitHub( files, { branchMoved: true, headAfter: files } );
-		await expect( writeFiles( repository, [ { operation: "delete", path: "b.md", version: undefined } ], "Race" ) )
+		await expect( writeFiles( repository, [ { operation: "delete", path: "b.md", version: undefined } ], commit( "Race" ) ) )
 			.rejects.toThrow( /none of the files of this call changed/ );
 	} );
 
 	test( "refuses a call over the size limit, saying by how much, without asking GitHub", async () => {
 		const { repository, requests } = fakeGitHub( files );
-		await expect( writeFiles( repository, [ { operation: "create", path: "big.md", text: "x".repeat( maximumWriteBytes + 5 ) } ], "Big" ) )
+		await expect( writeFiles( repository, [ { operation: "create", path: "big.md", text: "x".repeat( maximumWriteBytes + 5 ) } ], commit( "Big" ) ) )
 			.rejects.toThrow( `${maximumWriteBytes + 5} bytes, 5 more than the limit` );
 		expect( requests ).toEqual( [] );
 	} );
@@ -127,7 +131,7 @@ describe( "writeFiles", () => {
 	test( "refuses operations that cancel each other out", async () => {
 		const { repository } = fakeGitHub( files );
 		await expect( writeFiles( repository, [ { operation: "create", path: "c.md", text: "x" },
-			{ operation: "delete", path: "c.md", version: undefined } ], "Nothing" ) ).rejects.toThrow( /nothing to commit/ );
+			{ operation: "delete", path: "c.md", version: undefined } ], commit( "Nothing" ) ) ).rejects.toThrow( /nothing to commit/ );
 	} );
 } );
 

@@ -53,9 +53,9 @@ export function readableDateFromIsoDate( isoDate: string ): string {
 }
 
 /**
- * [Claude] Returns who made the commit: the co-authors named in its `Co-Authored-By:` lines, because every commit made
- * through GitHub MCP is authored by the owner of the token and names the app as co-author; without such lines, the
- * author.
+ * [Claude] Returns who made the commit: the co-authors named in its `Co-Authored-By:` lines, because the older commits
+ * made through GitHub MCP are authored by the owner of the token and name the app only as co-author; without such
+ * lines, the author.
  */
 export function contributorFromCommit( commit: Commit ): string {
 	const names = [ ...commit.message.matchAll( coAuthorTrailerPattern ) ].map( match => match[1] ?? "" ).filter( name => name !== "" );

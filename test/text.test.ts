@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { ToolFailure } from "../src/failure.ts";
-import { coAuthorFromClientName, commitMessageWithTrailer, repositoryPathFromUserPath, textWithInsertion, textWithReplacement } from "../src/text.ts";
+import { appFromClientName, commitFromMessage, repositoryPathFromUserPath, textWithInsertion, textWithReplacement } from "../src/text.ts";
 
 describe( "repositoryPathFromUserPath", () => {
 	test( "keeps a plain relative path", () => {
@@ -44,35 +44,37 @@ describe( "textWithInsertion", () => {
 	} );
 } );
 
-describe( "coAuthorFromClientName", () => {
+describe( "appFromClientName", () => {
 	test( "maps the known clients", () => {
-		expect( coAuthorFromClientName( "claude.code" ) ).toBe( "Claude Code <claude.code@example.com>" );
-		expect( coAuthorFromClientName( "voice.claude" ) ).toBe( "Voice Claude <voice.claude@example.com>" );
+		expect( appFromClientName( "claude.code" ) ).toEqual( { name: "Claude Code", email: "claude.code@example.com" } );
+		expect( appFromClientName( "voice.claude" ) ).toEqual( { name: "Voice Claude", email: "voice.claude@example.com" } );
 	} );
 	test( "matches a known client regardless of case", () => {
-		expect( coAuthorFromClientName( "Claude.Code" ) ).toBe( "Claude Code <claude.code@example.com>" );
+		expect( appFromClientName( "Claude.Code" ) ).toEqual( { name: "Claude Code", email: "claude.code@example.com" } );
 	} );
 	test( "treats a client that is not in the table as unknown", () => {
-		expect( coAuthorFromClientName( "Claude" ) ).toBe( "Claude <claude@example.com>" );
+		expect( appFromClientName( "Claude" ) ).toEqual( { name: "Claude", email: "claude@example.com" } );
 	} );
 	test( "makes an address for an unknown client", () => {
-		expect( coAuthorFromClientName( "Gemini CLI" ) ).toBe( "Gemini CLI <gemini-cli@example.com>" );
+		expect( appFromClientName( "Gemini CLI" ) ).toEqual( { name: "Gemini CLI", email: "gemini-cli@example.com" } );
 	} );
 	test( "credits a client without a name as Unknown", () => {
-		expect( coAuthorFromClientName( undefined ) ).toBe( "Unknown <unknown@example.com>" );
-		expect( coAuthorFromClientName( "  " ) ).toBe( "Unknown <unknown@example.com>" );
+		expect( appFromClientName( undefined ) ).toEqual( { name: "Unknown", email: "unknown@example.com" } );
+		expect( appFromClientName( "  " ) ).toEqual( { name: "Unknown", email: "unknown@example.com" } );
 	} );
 	test( "strips characters that would break the trailer", () => {
-		expect( coAuthorFromClientName( "Evil <x@y>\nCo-Authored-By: z" ) ).toBe( "Evil x@y Co-Authored-By: z <evil-x-y-co-authored-by-z@example.com>" );
+		expect( appFromClientName( "Evil <x@y>\nCo-Authored-By: z" ) ).toEqual( { name: "Evil x@y Co-Authored-By: z", email: "evil-x-y-co-authored-by-z@example.com" } );
 	} );
 } );
 
-describe( "commitMessageWithTrailer", () => {
-	test( "ends the message with the trailer", () => {
-		expect( commitMessageWithTrailer( "Add a line to the notes", "voice.claude" ) )
-			.toBe( "Add a line to the notes\n\nCo-Authored-By: Voice Claude <voice.claude@example.com>\n" );
+describe( "commitFromMessage", () => {
+	test( "makes the app the author and ends the message with the trailer", () => {
+		expect( commitFromMessage( "Add a line to the notes", "voice.claude" ) ).toEqual( {
+			message: "Add a line to the notes\n\nCo-Authored-By: Voice Claude <voice.claude@example.com>\n",
+			author: { name: "Voice Claude", email: "voice.claude@example.com" }
+		} );
 	} );
 	test( "refuses an empty message", () => {
-		expect( () => commitMessageWithTrailer( " ", "voice.claude" ) ).toThrow( ToolFailure );
+		expect( () => commitFromMessage( " ", "voice.claude" ) ).toThrow( ToolFailure );
 	} );
 } );

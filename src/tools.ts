@@ -3,13 +3,13 @@ import * as z from "zod";
 import { ToolFailure } from "./failure.ts";
 import { fieldQueryProblem, fieldTests, type FieldQuery } from "./field-search.ts";
 import { listing, maximumOperationCount, maximumReadBytes, maximumWriteBytes, readFiles, readFolder, writeFiles, type FileOperation } from "./files.ts";
-import { createRepository, gitBlobSha, GitHubRepository, listRepositories, maximumCommitCount, type Fetcher, type TreeChange } from "./github.ts";
+import { createRepository, gitBlobSha, GitHubRepository, listRepositories, maximumCommitCount, type CommitDescription, type Fetcher, type TreeChange } from "./github.ts";
 import { commitDetail, commitListing } from "./history.ts";
 import { isNote, planMoves, type Move } from "./links.ts";
 import { countByNameResult, findByNameResult, globRegex, isGlob } from "./name-search.ts";
 import { localQueryService, type NewBlob, type QueryRequest, type QueryService } from "./queries.ts";
 import { isSearchable, maximumMatchCount } from "./search.ts";
-import { commitMessageWithTrailer, repositoryPathFromUserPath } from "./text.ts";
+import { commitFromMessage, repositoryPathFromUserPath } from "./text.ts";
 import { defaultLogLineCount, defaultRunCount, maximumLogLineCount, maximumLoggedJobCount, maximumRunCount, repositoryListing,
 	runDetail, runListing } from "./workflows.ts";
 
@@ -56,7 +56,7 @@ function optionalRepositoryPath( userPath: string | undefined ): string | undefi
 /**
  * [Claude] Applies the moves in one commit, together with the link changes that they need, and returns the report.
  */
-export async function moveAndCommit( repository: GitHubRepository, moves: Move[], message: string,
+export async function moveAndCommit( repository: GitHubRepository, moves: Move[], commit: CommitDescription,
 	remember: ( blobs: NewBlob[] ) => Promise<void> = async () => {} ): Promise<ToolResult> {
 	const snapshot = await repository.snapshot();
 	for( const move of moves )
@@ -80,7 +80,7 @@ export async function moveAndCommit( repository: GitHubRepository, moves: Move[]
 	for( const [ path, text ] of plan.rewrites )
 		if( !sources.has( path ) )
 			changes.set( path, { path, mode: files.get( path )!.mode, content: text } );
-	await repository.commitChanges( snapshot.commit, snapshot.tree, [ ...changes.values() ], message );
+	await repository.commitChanges( snapshot.commit, snapshot.tree, [ ...changes.values() ], commit );
 	const rewritten = [ ...changes.values() ].flatMap( change => "content" in change && isSearchable( change.path ) ? [ change.content ] : [] );
 	await remember( await Promise.all( rewritten.map( async text => ( { sha: await gitBlobSha( text ), text } ) ) ) );
 
@@ -487,7 +487,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 						case "delete": return { operation: "delete", path, version: operation.version };
 					}
 				} );
-				return success( await writeFiles( await open( repository ), checked, commitMessageWithTrailer( message, clientName ),
+				return success( await writeFiles( await open( repository ), checked, commitFromMessage( message, clientName ),
 					blobs => remember( repository, blobs ) ) );
 			} ),
 
@@ -495,7 +495,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			z.object( { repository: repositoryField, from_path: fromField, to_path: toField, message: messageField } ),
 			async ( { repository, from_path, to_path, message } ) => {
 				const moves = [ { from: repositoryPathFromUserPath( from_path ), to: repositoryPathFromUserPath( to_path ) } ];
-				return await moveAndCommit( await open( repository ), moves, commitMessageWithTrailer( message, clientName ),
+				return await moveAndCommit( await open( repository ), moves, commitFromMessage( message, clientName ),
 					blobs => remember( repository, blobs ) );
 			} ),
 
@@ -509,7 +509,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			} ),
 			async ( { repository, moves, message } ) => {
 				const checked = moves.map( move => ( { from: repositoryPathFromUserPath( move.from_path ), to: repositoryPathFromUserPath( move.to_path ) } ) );
-				return await moveAndCommit( await open( repository ), checked, commitMessageWithTrailer( message, clientName ),
+				return await moveAndCommit( await open( repository ), checked, commitFromMessage( message, clientName ),
 					blobs => remember( repository, blobs ) );
 			} ),
 
