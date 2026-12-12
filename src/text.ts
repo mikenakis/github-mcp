@@ -56,13 +56,11 @@ export function textWithInsertion( text: string, path: string, anchorPassage: st
 
 /**
  * [Claude] Maps the `client_name` that known MCP clients register with to the co-author they are credited as.
- * [Claude] claude.ai registers as "Claude" (seen on 2026-11-20); Claude Code sessions that use the claude.ai
- * connector go through the same registration, so their commits are credited to Claude.ai as well.
+ * [Claude] Getting Claude Code and Voice Claude to register with these names is still to be worked out.
  */
 const knownCoAuthors: ReadonlyMap<string, string> = new Map( [
-	[ "claude", "Claude.ai <claude.ai@example.com>" ],
-	[ "claude.ai", "Claude.ai <claude.ai@example.com>" ],
-	[ "chatgpt", "ChatGPT <chatgpt@example.com>" ]
+	[ "claude.code", "Claude Code <claude.code@example.com>" ],
+	[ "voice.claude", "Voice Claude <voice.claude@example.com>" ]
 ] );
 
 const unknownCoAuthor = "Unknown <unknown@example.com>";
