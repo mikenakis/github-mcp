@@ -55,15 +55,6 @@ export function textWithInsertion( text: string, path: string, anchorPassage: st
 	return text.slice( 0, index ) + insertion + text.slice( index );
 }
 
-/**
- * [Claude] Maps the `client_name` that known MCP clients register with to the app that they are credited as.
- * [Claude] Getting Claude Code and Voice Claude to register with these names is still to be worked out.
- */
-const knownApps: ReadonlyMap<string, Signature> = new Map( [
-	[ "claude.code", { name: "Claude Code", email: "claude.code@example.com" } ],
-	[ "voice.claude", { name: "Voice Claude", email: "voice.claude@example.com" } ]
-] );
-
 const unknownApp: Signature = { name: "Unknown", email: "unknown@example.com" };
 
 /**
@@ -74,9 +65,6 @@ export function appFromClientName( clientName: string | undefined ): Signature {
 	const name = ( clientName ?? "" ).replace( /[<>]/g, "" ).replace( /\s+/g, " " ).trim();
 	if( name === "" )
 		return unknownApp;
-	const known = knownApps.get( name.toLowerCase() );
-	if( known !== undefined )
-		return known;
 	const localPart = name.toLowerCase().replace( /[^a-z0-9]+/g, "-" ).replace( /^-+|-+$/g, "" );
 	if( localPart === "" )
 		return unknownApp;

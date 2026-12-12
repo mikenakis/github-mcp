@@ -45,17 +45,8 @@ describe( "textWithInsertion", () => {
 } );
 
 describe( "appFromClientName", () => {
-	test( "maps the known clients", () => {
-		expect( appFromClientName( "claude.code" ) ).toEqual( { name: "Claude Code", email: "claude.code@example.com" } );
-		expect( appFromClientName( "voice.claude" ) ).toEqual( { name: "Voice Claude", email: "voice.claude@example.com" } );
-	} );
-	test( "matches a known client regardless of case", () => {
-		expect( appFromClientName( "Claude.Code" ) ).toEqual( { name: "Claude Code", email: "claude.code@example.com" } );
-	} );
-	test( "treats a client that is not in the table as unknown", () => {
+	test( "makes an address from the name of the client", () => {
 		expect( appFromClientName( "Claude" ) ).toEqual( { name: "Claude", email: "claude@example.com" } );
-	} );
-	test( "makes an address for an unknown client", () => {
 		expect( appFromClientName( "Gemini CLI" ) ).toEqual( { name: "Gemini CLI", email: "gemini-cli@example.com" } );
 	} );
 	test( "credits a client without a name as Unknown", () => {
@@ -69,12 +60,12 @@ describe( "appFromClientName", () => {
 
 describe( "commitFromMessage", () => {
 	test( "makes the app the author and ends the message with the trailer", () => {
-		expect( commitFromMessage( "Add a line to the notes", "voice.claude" ) ).toEqual( {
-			message: "Add a line to the notes\n\nCo-Authored-By: Voice Claude <voice.claude@example.com>\n",
-			author: { name: "Voice Claude", email: "voice.claude@example.com" }
+		expect( commitFromMessage( "Add a line to the notes", "Voice Claude" ) ).toEqual( {
+			message: "Add a line to the notes\n\nCo-Authored-By: Voice Claude <voice-claude@example.com>\n",
+			author: { name: "Voice Claude", email: "voice-claude@example.com" }
 		} );
 	} );
 	test( "refuses an empty message", () => {
-		expect( () => commitFromMessage( " ", "voice.claude" ) ).toThrow( ToolFailure );
+		expect( () => commitFromMessage( " ", "Voice Claude" ) ).toThrow( ToolFailure );
 	} );
 } );
