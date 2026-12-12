@@ -45,8 +45,15 @@ describe( "textWithInsertion", () => {
 } );
 
 describe( "coAuthorFromClientName", () => {
-	test( "maps a known client", () => {
-		expect( coAuthorFromClientName( "Claude" ) ).toBe( "Claude.ai <claude.ai@example.com>" );
+	test( "maps the known clients", () => {
+		expect( coAuthorFromClientName( "claude.code" ) ).toBe( "Claude Code <claude.code@example.com>" );
+		expect( coAuthorFromClientName( "voice.claude" ) ).toBe( "Voice Claude <voice.claude@example.com>" );
+	} );
+	test( "matches a known client regardless of case", () => {
+		expect( coAuthorFromClientName( "Claude.Code" ) ).toBe( "Claude Code <claude.code@example.com>" );
+	} );
+	test( "treats a client that is not in the table as unknown", () => {
+		expect( coAuthorFromClientName( "Claude" ) ).toBe( "Claude <claude@example.com>" );
 	} );
 	test( "makes an address for an unknown client", () => {
 		expect( coAuthorFromClientName( "Gemini CLI" ) ).toBe( "Gemini CLI <gemini-cli@example.com>" );
@@ -62,10 +69,10 @@ describe( "coAuthorFromClientName", () => {
 
 describe( "commitMessageWithTrailer", () => {
 	test( "ends the message with the trailer", () => {
-		expect( commitMessageWithTrailer( "Add a line to the notes", "Claude" ) )
-			.toBe( "Add a line to the notes\n\nCo-Authored-By: Claude.ai <claude.ai@example.com>\n" );
+		expect( commitMessageWithTrailer( "Add a line to the notes", "voice.claude" ) )
+			.toBe( "Add a line to the notes\n\nCo-Authored-By: Voice Claude <voice.claude@example.com>\n" );
 	} );
 	test( "refuses an empty message", () => {
-		expect( () => commitMessageWithTrailer( " ", "Claude" ) ).toThrow( ToolFailure );
+		expect( () => commitMessageWithTrailer( " ", "voice.claude" ) ).toThrow( ToolFailure );
 	} );
 } );
