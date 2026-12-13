@@ -36,7 +36,9 @@
 	"vars": {
 		"DOMAIN": "github-mcp.example.com",
 		// [Claude] The GitHub account that may sign in; every other account is turned away.
-		"ALLOWED_GITHUB_LOGIN": "your-github-login"
+		"ALLOWED_GITHUB_LOGIN": "your-github-login",
+		// [Claude] The IANA time zone in which the actions show dates; UTC when left out.
+		"TIME_ZONE": "UTC"
 	}
 	// [Claude] The secrets GITHUB_TOKEN, GITHUB_OAUTH_CLIENT_ID and GITHUB_OAUTH_CLIENT_SECRET are set with
 	// `wrangler secret put`, never written here.

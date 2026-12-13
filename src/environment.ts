@@ -1,4 +1,5 @@
 import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
+import { dateFormat } from "./history.ts";
 import type { RepositoryCache } from "./repository-cache.ts";
 
 export interface Environment {
@@ -7,6 +8,7 @@ export interface Environment {
 	REPOSITORY_CACHE: DurableObjectNamespace<RepositoryCache>;
 	DOMAIN: string;
 	ALLOWED_GITHUB_LOGIN: string;
+	TIME_ZONE?: string;
 	GITHUB_TOKEN: string;
 	GITHUB_OAUTH_CLIENT_ID: string;
 	GITHUB_OAUTH_CLIENT_SECRET: string;
@@ -27,10 +29,25 @@ export interface Settings {
 	 * [Claude] Is the domain at which the Worker is reached, which also names the apps in the addresses of their commits.
 	 */
 	domain: string;
+	/**
+	 * [Claude] Is the IANA time zone in which the actions show dates, such as "Europe/Amsterdam".
+	 */
+	timeZone: string;
 }
 
+/**
+ * [Claude] Returns the settings from the variables of the Worker.
+ * The time zone is UTC when TIME_ZONE is missing or blank, and a time zone that the runtime does not know fails every
+ * request, so that the mistake shows at once.
+ */
 export function settingsFromEnvironment( environment: Environment ): Settings {
-	return { domain: environment.DOMAIN };
+	const timeZone = environment.TIME_ZONE?.trim() || "UTC";
+	try {
+		dateFormat( timeZone );
+	} catch {
+		throw new Error( `TIME_ZONE "${timeZone}" is not a time zone that the Worker knows; give an IANA name such as "Europe/Amsterdam".` );
+	}
+	return { domain: environment.DOMAIN, timeZone };
 }
 
 /**

@@ -28,9 +28,9 @@ const job: WorkflowJob = {
 
 describe( "workflow runs", () => {
 	test( "lists runs with their outcome in words and the date in local time", () => {
-		expect( runListing( [ run, { ...run, id: 8, status: "in_progress", conclusion: undefined } ] ) ).toBe(
-			"7: CI, \"Fix the build\", branch master, failed, 2026-12-10 10:00 CET\n" +
-			"8: CI, \"Fix the build\", branch master, in progress, 2026-12-10 10:00 CET" );
+		expect( runListing( [ run, { ...run, id: 8, status: "in_progress", conclusion: undefined } ], "UTC" ) ).toBe(
+			"7: CI, \"Fix the build\", branch master, failed, 2026-12-10 09:00 UTC\n" +
+			"8: CI, \"Fix the build\", branch master, in progress, 2026-12-10 09:00 UTC" );
 	} );
 
 	test( "takes the lines of a step by their timestamps", () => {
@@ -39,7 +39,7 @@ describe( "workflow runs", () => {
 	} );
 
 	test( "shows the last lines of the log of the failed step", () => {
-		const text = runDetail( run, [ job ], new Map( [ [ 42, log ] ] ), 2 );
+		const text = runDetail( run, [ job ], new Map( [ [ 42, log ] ] ), 2, "UTC" );
 		expect( text ).toContain( "Outcome: failed" );
 		expect( text ).toContain( "Job \"build\": failed\nFailed step 2: \"Build\"" );
 		expect( text ).toContain( "Last 2 of 4 lines of the log of the step \"Build\":\nerror CS1002: ; expected\n" +
@@ -48,7 +48,7 @@ describe( "workflow runs", () => {
 	} );
 
 	test( "falls back to the end of the job log when no step failed", () => {
-		const text = runDetail( run, [ { ...job, steps: [] } ], new Map( [ [ 42, log ] ] ), 1 );
+		const text = runDetail( run, [ { ...job, steps: [] } ], new Map( [ [ 42, log ] ] ), 1, "UTC" );
 		expect( text ).toContain( "Last 1 of 7 lines of the log of the job:\nPost job cleanup." );
 	} );
 } );
@@ -61,17 +61,17 @@ describe( "repositoryListing", () => {
 	];
 
 	test( "sorts by last push by default, newest first, with the facts of each", () => {
-		expect( repositoryListing( repositories, "all", undefined, "pushed" ) ).toBe( "3 repositories:\n" +
-			"owner/alpha (private, default branch master, last push 2026-12-09 11:00 CET, archived)\n" +
-			"owner/Beta (public, default branch main, last push 2026-12-01 11:00 CET, fork): Second\n" +
+		expect( repositoryListing( repositories, "all", undefined, "pushed", "UTC" ) ).toBe( "3 repositories:\n" +
+			"owner/alpha (private, default branch master, last push 2026-12-09 10:00 UTC, archived)\n" +
+			"owner/Beta (public, default branch main, last push 2026-12-01 10:00 UTC, fork): Second\n" +
 			"owner/gamma-beta (private, default branch master, never pushed)" );
 	} );
 
 	test( "filters by visibility and by part of the name, ignoring case, and sorts by name", () => {
-		expect( repositoryListing( repositories, "private", "BETA", "name" ) ).toBe( "1 repository:\n" +
+		expect( repositoryListing( repositories, "private", "BETA", "name", "UTC" ) ).toBe( "1 repository:\n" +
 			"owner/gamma-beta (private, default branch master, never pushed)" );
-		expect( repositoryListing( repositories, "all", "beta", "name" ).split( "\n" ).slice( 1 ).map( line => line.split( " " )[0] ) )
+		expect( repositoryListing( repositories, "all", "beta", "name", "UTC" ).split( "\n" ).slice( 1 ).map( line => line.split( " " )[0] ) )
 			.toEqual( [ "owner/Beta", "owner/gamma-beta" ] );
-		expect( repositoryListing( repositories, "public", "alpha", "name" ) ).toBe( "No repositories found." );
+		expect( repositoryListing( repositories, "public", "alpha", "name", "UTC" ) ).toBe( "No repositories found." );
 	} );
 } );

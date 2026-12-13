@@ -4,7 +4,7 @@ import type { Fetcher } from "../src/github.ts";
 import { countByNameResult, findByNameResult, globRegex, pathMatches, type RepositoryMatches } from "../src/name-search.ts";
 import { createActions, dispatch } from "../src/tools.ts";
 
-const settings: Settings = { domain: "example.com" };
+const settings: Settings = { domain: "example.com", timeZone: "UTC" };
 
 function matches( pattern: string, path: string ): boolean {
 	return globRegex( pattern ).test( path );

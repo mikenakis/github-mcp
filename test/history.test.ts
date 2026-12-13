@@ -8,11 +8,14 @@ function commit( message: string, files: Commit["files"] = [] ): Commit {
 }
 
 describe( "readableDateFromIsoDate", () => {
+	test( "shows UTC", () => {
+		expect( readableDateFromIsoDate( "2026-11-20T13:22:00Z", "UTC" ) ).toBe( "2026-11-20 13:22 UTC" );
+	} );
 	test( "shows winter time", () => {
-		expect( readableDateFromIsoDate( "2026-11-20T13:22:00Z" ) ).toBe( "2026-11-20 14:22 CET" );
+		expect( readableDateFromIsoDate( "2026-11-20T13:22:00Z", "Europe/Amsterdam" ) ).toBe( "2026-11-20 14:22 CET" );
 	} );
 	test( "shows summer time", () => {
-		expect( readableDateFromIsoDate( "2026-07-01T23:05:00Z" ) ).toBe( "2026-07-02 01:05 CEST" );
+		expect( readableDateFromIsoDate( "2026-07-01T23:05:00Z", "Europe/Amsterdam" ) ).toBe( "2026-07-02 01:05 CEST" );
 	} );
 } );
 
@@ -34,8 +37,8 @@ describe( "commitListing", () => {
 			{ path: "New.md", previousPath: "Old.md", status: "renamed", patch: undefined },
 			{ path: "Gone.md", previousPath: undefined, status: "removed", patch: "-x" }
 		] );
-		expect( commitListing( [ listed ] ) ).toBe(
-			"a1b2c3d, 2026-11-20 14:22 CET, Claude.ai: Move the list\n" +
+		expect( commitListing( [ listed ], "UTC" ) ).toBe(
+			"a1b2c3d, 2026-11-20 13:22 UTC, Claude.ai: Move the list\n" +
 			"    moved: Old.md → New.md\n" +
 			"    deleted: Gone.md" );
 	} );
@@ -48,23 +51,23 @@ describe( "commitDetail", () => {
 	] );
 
 	test( "shows the message and every diff", () => {
-		expect( commitDetail( detailed, undefined ) ).toBe(
-			"a1b2c3d, 2026-11-20 14:22 CET, Claude.ai\n\n" +
+		expect( commitDetail( detailed, undefined, "UTC" ) ).toBe(
+			"a1b2c3d, 2026-11-20 13:22 UTC, Claude.ai\n\n" +
 			"Change two files\n\n" +
 			"changed: docs/a.md\n@@ -1 +1 @@\n-a\n+b\n\n" +
 			"added: b.png\n(GitHub gives no diff for this file, e.g. because it is binary or huge.)" );
 	} );
 	test( "shows only the files under the path", () => {
-		const text = commitDetail( detailed, "docs" );
+		const text = commitDetail( detailed, "docs", "UTC" );
 		expect( text ).toContain( "changed: docs/a.md" );
 		expect( text ).not.toContain( "b.png" );
 	} );
 	test( "refuses a path that the commit did not touch", () => {
-		expect( () => commitDetail( detailed, "Other.md" ) ).toThrow( ToolFailure );
+		expect( () => commitDetail( detailed, "Other.md", "UTC" ) ).toThrow( ToolFailure );
 	} );
 	test( "cuts a long diff at a line end", () => {
 		const longPatch = Array.from( { length: 2000 }, ( _, index ) => `+line ${index}` ).join( "\n" );
-		const text = commitDetail( commit( "Big", [ { path: "a.md", previousPath: undefined, status: "added", patch: longPatch } ] ), undefined );
+		const text = commitDetail( commit( "Big", [ { path: "a.md", previousPath: undefined, status: "added", patch: longPatch } ] ), undefined, "UTC" );
 		expect( text ).toMatch( /\n\n\(Cut short here: the whole diff is \d+ characters\. Pass a path to see one file at a time\.\)$/ );
 		expect( text.indexOf( "\n\n(Cut short" ) ).toBeLessThanOrEqual( maximumDiffLength );
 	} );

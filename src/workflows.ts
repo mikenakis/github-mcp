@@ -26,9 +26,9 @@ function outcome( status: string, conclusion: string | undefined ): string {
 	}
 }
 
-export function runListing( runs: readonly WorkflowRun[] ): string {
+export function runListing( runs: readonly WorkflowRun[], timeZone: string ): string {
 	return runs.map( run => `${run.id}: ${run.workflowName}, "${run.title}", branch ${run.branch}, ` +
-		`${outcome( run.status, run.conclusion )}, ${readableDateFromIsoDate( run.createdAt )}` ).join( "\n" );
+		`${outcome( run.status, run.conclusion )}, ${readableDateFromIsoDate( run.createdAt, timeZone )}` ).join( "\n" );
 }
 
 const timestampPattern = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) ?/;
@@ -75,12 +75,13 @@ function logLines( log: string ): string[] {
  * `lineCount` lines of the log of its failed step, or of the whole job when no step has failed or the step wrote
  * nothing.
  */
-export function runDetail( run: WorkflowRun, jobs: readonly WorkflowJob[], logs: ReadonlyMap<number, string>, lineCount: number ): string {
+export function runDetail( run: WorkflowRun, jobs: readonly WorkflowJob[], logs: ReadonlyMap<number, string>, lineCount: number,
+	timeZone: string ): string {
 	const lines = [
 		`Run ${run.id}: ${run.workflowName}, "${run.title}"`,
 		`Outcome: ${outcome( run.status, run.conclusion )}`,
 		`Branch: ${run.branch}, commit ${run.commit.slice( 0, 7 )}, started by ${run.event}${run.attempt > 1 ? `, attempt ${run.attempt}` : ""}`,
-		`Started: ${readableDateFromIsoDate( run.createdAt )}; last updated: ${readableDateFromIsoDate( run.updatedAt )}`,
+		`Started: ${readableDateFromIsoDate( run.createdAt, timeZone )}; last updated: ${readableDateFromIsoDate( run.updatedAt, timeZone )}`,
 		`On GitHub: ${run.url}`
 	];
 	for( const job of jobs ) {
@@ -105,7 +106,7 @@ export type RepositoryVisibility = "all" | "public" | "private";
 export type RepositorySort = "name" | "pushed";
 
 export function repositoryListing( repositories: readonly RepositorySummary[], visibility: RepositoryVisibility,
-	name: string | undefined, sort: RepositorySort ): string {
+	name: string | undefined, sort: RepositorySort, timeZone: string ): string {
 	const fragment = ( name ?? "" ).trim().toLowerCase();
 	const kept = repositories
 		.filter( repository => visibility === "all" || repository.isPrivate === ( visibility === "private" ) )
@@ -117,7 +118,7 @@ export function repositoryListing( repositories: readonly RepositorySummary[], v
 		return "No repositories found.";
 	const lines = kept.map( repository => {
 		const facts = [ repository.isPrivate ? "private" : "public", `default branch ${repository.defaultBranch}`,
-			repository.pushedAt === undefined ? "never pushed" : `last push ${readableDateFromIsoDate( repository.pushedAt )}` ];
+			repository.pushedAt === undefined ? "never pushed" : `last push ${readableDateFromIsoDate( repository.pushedAt, timeZone )}` ];
 		if( repository.isArchived )
 			facts.push( "archived" );
 		if( repository.isFork )

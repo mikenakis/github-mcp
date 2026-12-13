@@ -3,7 +3,7 @@ import type { Settings } from "../src/environment.ts";
 import { GitHubRepository, type Fetcher } from "../src/github.ts";
 import { createActions, dispatch, moveAndCommit } from "../src/tools.ts";
 
-const settings: Settings = { domain: "example.com" };
+const settings: Settings = { domain: "example.com", timeZone: "UTC" };
 
 function json( body: unknown ): Response {
 	return new Response( JSON.stringify( body ), { status: 200, headers: { "Content-Type": "application/json" } } );

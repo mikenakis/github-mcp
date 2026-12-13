@@ -415,7 +415,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 				const commits = await ( await open( repository ) ).listCommits( repositoryPath ?? "", count ?? defaultCommitCount, page ?? 1 );
 				if( commits.length === 0 )
 					return success( repositoryPath === undefined ? "No commits found." : `No commits found for "${repositoryPath}".` );
-				return success( commitListing( commits ) );
+				return success( commitListing( commits, settings.timeZone ) );
 			} ),
 
 		action( "show_commit", "Shows what exactly changed in one commit: its whole message and the diff of each file it " +
@@ -428,7 +428,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			} ),
 			async ( { repository, id, path } ) => {
 				const commit = await ( await open( repository ) ).readCommit( id.trim() );
-				return success( commitDetail( commit, optionalRepositoryPath( path ) ) );
+				return success( commitDetail( commit, optionalRepositoryPath( path ), settings.timeZone ) );
 			} ),
 
 		action( "write_files", "Applies a list of operations to files in one commit, all or nothing, in order: create a " +
@@ -526,7 +526,8 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 					"the latest push first; \"pushed\" if omitted." )
 			} ),
 			async ( { visibility, name, sort } ) =>
-				success( repositoryListing( await listRepositories( token, fetcher ), visibility ?? "all", name, sort ?? "pushed" ) ) ),
+				success( repositoryListing( await listRepositories( token, fetcher ), visibility ?? "all", name, sort ?? "pushed",
+					settings.timeZone ) ) ),
 
 		action( "list_workflow_runs", "Lists the latest GitHub Actions runs of the repository, newest first, each with its " +
 			"id, workflow, title, branch, outcome (passed, failed, in progress and so on) and date.",
@@ -539,7 +540,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			} ),
 			async ( { repository, count, page } ) => {
 				const runs = await ( await open( repository ) ).listWorkflowRuns( count ?? defaultRunCount, page ?? 1 );
-				return success( runs.length === 0 ? "No workflow runs found." : runListing( runs ) );
+				return success( runs.length === 0 ? "No workflow runs found." : runListing( runs, settings.timeZone ) );
 			} ),
 
 		action( "show_workflow_run", "Shows one GitHub Actions run: its outcome, its jobs and their outcomes, the failed " +
@@ -556,7 +557,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 				const [ run, jobs ] = await Promise.all( [ opened.readWorkflowRun( id ), opened.listRunJobs( id ) ] );
 				const failedJobs = jobs.filter( job => job.conclusion === "failure" ).slice( 0, maximumLoggedJobCount );
 				const logs = new Map( await Promise.all( failedJobs.map( async job => [ job.id, await opened.readJobLog( job.id ) ] as const ) ) );
-				return success( runDetail( run, jobs, logs, lines ?? defaultLogLineCount ) );
+				return success( runDetail( run, jobs, logs, lines ?? defaultLogLineCount, settings.timeZone ) );
 			} ),
 
 		// [Claude] Offer no action that deletes a repository, by design; the git history cannot undo that.
