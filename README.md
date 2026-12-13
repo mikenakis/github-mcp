@@ -1,48 +1,94 @@
 # GitHub MCP
 
-A remote MCP server, running as a Cloudflare Worker at `https://github-mcp.example.com/mcp`, that lets AI apps such as
-claude.ai read and edit the text files of the GitHub repositories of the token. Every change is a commit authored by the app
-that made it, with a `Co-Authored-By:` line that also names the app.
+A remote MCP server, running as a Cloudflare Worker, that lets AI apps such as claude.ai read, search and edit the
+files of every GitHub repository that its token reaches, on their default branches. Every change is a commit authored by
+the app that made it, with a `Co-Authored-By:` line that also names the app.
 
-The server offers one tool, `multitool`, which takes the name of an action and the parameters of that action. The action
-`list_actions` describes all the others (`read_files`, `write_files`, `search`, `move_files`, `list_commits` and so on).
-Every action that works on files takes the repository as `owner/name`, and works on its default branch. The Claude app
-resets the "always allow" permission of a tool whenever its definition changes, so the name, description and schema of
-the tool, and the instructions of the server, in `src/tools.ts`, are fixed text that must never change; actions are added
-and changed in `createActions` instead.
+> [!WARNING]
+> **Anyone allowed to sign in can edit every repository that the token reaches.** The GitHub account named in
+> `ALLOWED_GITHUB_LOGIN` signs in once per app, and from then on that app reads, changes, moves and deletes files, and
+> creates repositories if the token allows it, in every repository that the token reaches, without asking anyone. Give
+> the token only the repositories and permissions you accept that for. Mistakes can be undone from the git history,
+> because every change is a commit.
 
-Every change to files goes through `write_files` (`src/files.ts`), which applies a list of operations (create, write,
-replace, insert, delete) in one commit through the Git Data API, all or nothing: it commits on top of the branch head
-that it started from, checks the version given for each file, and if a file or the branch changed in between, it
-commits nothing and names the files. One call may carry at most 1,000,000 bytes of text. `read_files` and
-`read_folder` read many files in one call, at most 80,000 bytes, about what claude.ai and Claude Code accept as one
-tool result. `list_files` lists the files and folders directly under a folder, or, with `recurse`, every file and
-folder under it at any depth, binary files included, in one request (GitHub's recursive tree of `branch:folder`, or
-of the branch for the whole repository), so that it finds files that `search` cannot, such as icons; a listing longer
-than 80,000 bytes shows only its first entries, after a line `TRUNCATED:` with the totals. `list_repositories` lists the repositories of the account of the token; `list_workflow_runs` and
-`show_workflow_run` (`src/workflows.ts`) show GitHub Actions runs and the end of the log of a failed step.
+Designation: claude-first. The owner, @MikeNakis, allows Claude Code to commit and push changes to this repository without asking.
 
-The read-only actions over a whole repository (`search`, `count`, `find_files` and `count_files`) run in a Durable
-Object, `RepositoryCache` (`src/repository-cache.ts`), one per repository, which keeps a copy of each text blob of the
-repository in its SQLite storage, keyed by blob SHA. `search` and `count` find lines by the phrases they contain;
-`find_files` and `count_files` find files by the values of their `field: value` lines (`src/field-search.ts`),. Each query reads the tree
-from GitHub, fetches only the blobs that the cache lacks, and drops the cached blobs that the branch no longer has; the
-writes of the server hand their new blobs to the cache. A blob SHA names one exact content, so the cache never goes
-stale.
+## What it offers
 
-`find_by_name` and `count_by_name` (`src/name-search.ts`) find files by their paths with a glob pattern matched
-against the whole path, ignoring case, binary files included, reading only the tree. They take one repository, a glob
-pattern over the names of the repositories of the account, or none for all of them. The Worker lists the repositories
-and asks the `RepositoryCache` of each one for its matching paths, so that each Durable Object makes its own requests
-to GitHub and the Worker stays within the 50 requests per invocation of the Workers Free plan. `find_by_name` shows at
-most 200 paths, with a `TRUNCATED:` line and the totals when there are more, as `search` does.
+The server offers one tool, `multitool`, which takes the name of an action and the parameters of that action. The
+action `list_actions` describes all the others:
 
-Designation: claude-first. Claude commits and pushes changes here without asking.
+- `read_file`, `read_files` and `read_folder` read files, many in one call, at most 80,000 bytes, about what claude.ai
+  and Claude Code accept as one tool result.
+- `write_files` applies a list of operations (create, write, replace, insert, delete) in one commit, all or nothing.
+- `move_file` and `move_files` move files and folders and fix every link to and from them in the same commit.
+- `list_files` lists a folder, or with `recurse` everything under it, binary files included.
+- `search` and `count` find lines by the phrases they contain; `find_files` and `count_files` find files by the values
+  of their `field: value` lines; `find_by_name` and `count_by_name` find files by their paths with a glob pattern, in
+  one repository or in many.
+- `list_commits` and `show_commit` show the history; `list_workflow_runs` and `show_workflow_run` show GitHub Actions
+  runs and the end of the log of a failed step.
+- `list_repositories` lists the repositories that the token reaches; `create_repository` creates one.
 
-The action `move_files` resolves and rewrites wiki links relative to the root of the Obsidian vault, which is the nearest
-folder above the note that holds a `.obsidian` folder (the root of the repository in
-`owner/repository`), or the root of the repository when no `.obsidian` folder exists; notes outside every vault have no wiki links, and moves into or out of a
-vault are refused.
+Every action that works on files takes the repository as `owner/name`.
+
+## Setting up
+
+You need a Cloudflare account with a domain whose DNS it manages, a GitHub account, Node.js 24 or later, and a claude.ai
+plan that allows custom connectors. The Workers Free plan is enough.
+
+1. Clone the repository and run `npm install`.
+2. Copy `wrangler.example.jsonc` to `wrangler.jsonc`, which is not committed, and put in it the domain of the server
+   (both in `routes` and in `DOMAIN`, e.g. `github-mcp.example.com`), the GitHub account that may sign in
+   (`ALLOWED_GITHUB_LOGIN`), and the time zone of the dates (`TIME_ZONE`, an IANA name; UTC if left out).
+3. Give Wrangler access to Cloudflare: either run `npx wrangler login`, or set `CLOUDFLARE_API_TOKEN` to an API token
+   made from the template "Edit Cloudflare Workers", which may also edit the DNS of the zone of the domain. If the
+   token reaches more than one account, also set `CLOUDFLARE_ACCOUNT_ID`. There is no storage to make by hand: the
+   first deploy creates the Workers KV namespace `github-mcp-OAUTH_KV`, which keeps the sign-ins, and the SQLite storage
+   of the Durable Object `RepositoryCache`, which keeps copies of the files.
+4. Deploy with `npm run deploy`, which also attaches the domain to the Worker.
+5. Make the GitHub OAuth app through which people sign in: on GitHub, Settings → Developer settings → OAuth Apps → New
+   OAuth App, with the homepage `https://<domain>` and the callback URL `https://<domain>/callback`; then generate a
+   client secret. The server uses this app only to learn who signs in.
+6. Make the token through which the server works: on GitHub, Settings → Developer settings → Personal access tokens →
+   Fine-grained tokens → Generate new token, owned by the account whose repositories it serves, for all repositories or
+   only the ones you choose, with these repository permissions:
+
+   | Permission | Access | Needed for |
+   | --- | --- | --- |
+   | Contents | Read and write | Every action on files and commits. |
+   | Metadata | Read | Always; GitHub adds it by itself. |
+   | Actions | Read | `list_workflow_runs` and `show_workflow_run`. |
+   | Administration | Read and write | Only `create_repository`, and only with access to all repositories. It also lets the token delete repositories and change their settings, although the server offers no action that does; leave it out unless you need `create_repository`. |
+
+7. Store the secrets in the Worker; each command asks for the value:
+
+   ```sh
+   npx wrangler secret put GITHUB_TOKEN                # the token of step 6
+   npx wrangler secret put GITHUB_OAUTH_CLIENT_ID      # the client ID of the OAuth app of step 5
+   npx wrangler secret put GITHUB_OAUTH_CLIENT_SECRET  # the client secret of the OAuth app of step 5
+   ```
+
+8. In claude.ai, Settings → Connectors → Add custom connector, with the URL `https://<domain>/mcp`; then connect, allow
+   the access on the page of the server, and sign in to GitHub with the allowed account. Optionally set the tool
+   `multitool` to "always allow".
+
+`https://<domain>/` answers with a line saying what the server is.
+
+## Settings
+
+| Setting | Where | What it is |
+| --- | --- | --- |
+| `DOMAIN` | `vars` of `wrangler.jsonc` | The domain of the server, the same as in `routes`. The apps get commit addresses at this domain, such as `claude@<domain>`. |
+| `ALLOWED_GITHUB_LOGIN` | `vars` of `wrangler.jsonc` | The only GitHub account that may sign in. |
+| `TIME_ZONE` | `vars` of `wrangler.jsonc` | The IANA time zone in which the actions show dates; UTC if left out. |
+| `GITHUB_TOKEN` | secret | The fine-grained personal access token through which the server reads and writes. |
+| `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` | secret | The GitHub OAuth app through which people sign in. |
+
+`wrangler.jsonc` is a copy of `wrangler.example.jsonc` with these values filled in, so a change to the bindings in
+`wrangler.example.jsonc` has to be copied into it.
+
+## Commands
 
 | Command | What it does |
 | --- | --- |
@@ -50,7 +96,68 @@ vault are refused.
 | `npm test` | Runs the tests with Vitest. |
 | `npm run deploy` | Type-checks, tests, then deploys with Wrangler. |
 
-| Secret | What it is |
-| --- | --- |
-| `GITHUB_TOKEN` | Fine-grained personal access token of `owner`, named `GitHub MCP` in GitHub's list of tokens: all repositories, Contents and Actions read and write (plus the mandatory Metadata read; Actions since 2026-12-10), nothing else, no expiry. Without the Administration permission it cannot delete a repository or change its settings, such as branch protection. The action `create_repository` needs Administration (read and write), which the token does not have yet (as of 2026-11-24); with it, the token could delete repositories too, but the server offers no action that does. |
-| `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` | The GitHub OAuth App "GitHub MCP", whose callback is `https://github-mcp.example.com/callback`; used only to learn who signs in. |
+## How it works
+
+The name, description and schema of the tool, and the instructions of the server, in `src/tools.ts`, are fixed text,
+because the Claude app resets the "always allow" permission of a tool whenever its definition changes; actions are
+added and changed in `createActions` instead.
+
+Every change to files goes through `write_files` (`src/files.ts`), which applies its operations in one commit through the
+Git Data API, all or nothing: it commits on top of the branch head that it started from, checks the version given for
+each file, and if a file or the branch changed in between, it commits nothing and names the files. One call may carry
+at most 1,000,000 bytes of text. `list_files` with `recurse` reads the recursive tree of `branch:folder` (or of the
+branch for the whole repository) in one request; a listing longer than 80,000 bytes shows only its first entries, after
+a line `TRUNCATED:` with the totals. `list_workflow_runs` and `show_workflow_run` are in `src/workflows.ts`.
+
+The read-only actions over a whole repository (`search`, `count`, `find_files` and `count_files`) run in a Durable
+Object, `RepositoryCache` (`src/repository-cache.ts`), one per repository, which keeps a copy of each text blob of the
+repository in its SQLite storage, keyed by blob SHA. `find_files` and `count_files` are in `src/field-search.ts`. Each
+query reads the tree from GitHub, fetches only the blobs that the cache lacks, and drops the cached blobs that the
+branch no longer has; the writes of the server hand their new blobs to the cache. A blob SHA names one exact content, so
+the cache never goes stale.
+
+`find_by_name` and `count_by_name` (`src/name-search.ts`) match a glob pattern against the whole path, ignoring case,
+reading only the tree. They take one repository, a glob pattern over the names of the repositories, or none for all of
+them. The Worker lists the repositories and asks the `RepositoryCache` of each one for its matching paths, so that each
+Durable Object makes its own requests to GitHub and the Worker stays within the 50 requests per invocation of the
+Workers Free plan. `find_by_name` shows at most 200 paths, with a `TRUNCATED:` line and the totals when there are more.
+
+`move_file` and `move_files` (`src/links.ts`) rewrite Markdown links, reference definitions, HTML `src` and `href`, and
+wiki links, and check before committing that every affected link still reaches the same target. Wiki links are resolved
+relative to the root of the Obsidian vault, the nearest folder above the note that holds a `.obsidian` folder, or the
+root of the repository when no `.obsidian` folder exists; notes outside every vault have no wiki links, and moves into
+or out of a vault are refused.
+
+## Design decisions
+
+- **Our own server.** claude.ai has no GitHub connector that writes. GitHub's own remote MCP server is not supported as
+  a claude.ai custom connector, has dozens of tools, and edits a file only by sending the whole file back. Community
+  servers would give code written by strangers write access to the repositories, with every update needing a review.
+- **One fixed tool.** All actions sit behind one tool whose definition never changes, so that adding or changing an
+  action never resets the "always allow" permission in the Claude app. `list_actions` carries the guidance for the
+  model and the JSON schema of the parameters of each action, and every call is checked against that schema.
+- **Sign-in through GitHub, work through a token.** claude.ai custom connectors accept only OAuth 2.1 with Dynamic
+  Client Registration and PKCE, which the Worker provides through Cloudflare's
+  [workers-oauth-provider](https://github.com/cloudflare/workers-oauth-provider). To learn who signs in, it sends the
+  browser to GitHub through an OAuth app, lets in one account, and keeps nothing of the GitHub token of the user. The
+  actions work with a fine-grained personal access token instead, which is simpler than a GitHub App and limits the
+  server to the repositories and permissions of the token.
+- **Every change is a commit.** History and undo come from git. The app that made a change is its author, with a name
+  made from the name it registered with (`client_name`, see `appFromClientName` in `src/text.ts`), so that the history
+  tells the changes of each app apart from those of people. No action deletes a repository, because the git history
+  cannot undo that.
+- **Small edits are cheap.** `replace` and `insert` change a passage without sending the whole file back, which matters
+  most when the client is a voice conversation. Every write can carry the version of the file that it started from, and
+  fails instead of overwriting a change made in between.
+- **The server reads the files itself.** GitHub code search returned nothing for private repositories when this was
+  built, so `search` reads the files: the tree in one request, then the blobs through GraphQL, 250 per request, because
+  a Worker on the Free plan may make at most 50 requests per invocation. The blob cache keeps a repeated query to about
+  10 to 15 ms of CPU, where fetching every file each time cost hundreds of milliseconds.
+- **Dates in a chosen time zone.** The Worker runs in UTC, and results are often read aloud, so dates are shown in the
+  time zone of `TIME_ZONE`, with its abbreviation.
+- **Logs without contents.** Workers Logs keeps one line for every failed request to GitHub (method, URL, status,
+  GitHub request ID, response headers and sizes), never the commit message or the content of a file.
+
+## License
+
+GitHub MCP is licensed under the Apache License 2.0 (`LICENSE`).
