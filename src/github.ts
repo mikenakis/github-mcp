@@ -138,8 +138,8 @@ function requestHeaders( token: string, accept: string ): Record<string, string>
 /**
  * [Claude] Writes one line about a request to GitHub that failed to the log of the Worker, which Workers Logs keeps
  * for a few days, so that an error such as an HTTP 500 with an empty body can be traced afterwards.
- * The line carries the commit message, because that is the only text that GitHub receives unencoded with a write; the
- * file content is base64, so only its length is logged.
+ * The line names the fields of the request body but never their values, so that no commit message or file content
+ * reaches the log; of the file content, only the length is logged.
  */
 function logFailedRequest( method: string, url: string, body: unknown, serializedBody: BodyInit | null | undefined,
 	started: number, response: Response | undefined, error: unknown ): void {
@@ -152,8 +152,6 @@ function logFailedRequest( method: string, url: string, body: unknown, serialize
 		requestBytes: typeof serializedBody === "string" ? new TextEncoder().encode( serializedBody ).length : 0,
 		bodyKeys: Object.keys( fields )
 	};
-	if( typeof fields["message"] === "string" )
-		entry["commitMessage"] = fields["message"];
 	if( typeof fields["content"] === "string" )
 		entry["contentBase64Length"] = fields["content"].length;
 	if( response !== undefined ) {
