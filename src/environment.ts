@@ -20,6 +20,20 @@ export function publicOrigin( environment: Environment ): string {
 }
 
 /**
+ * [Claude] Represents the settings of the installation that the actions need.
+ */
+export interface Settings {
+	/**
+	 * [Claude] Is the domain at which the Worker is reached, which also names the apps in the addresses of their commits.
+	 */
+	domain: string;
+}
+
+export function settingsFromEnvironment( environment: Environment ): Settings {
+	return { domain: environment.DOMAIN };
+}
+
+/**
  * [Claude] Represents what the OAuth provider stores with each grant and hands to the MCP handler as `ctx.props`.
  */
 export interface GrantProperties {

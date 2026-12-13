@@ -1,7 +1,7 @@
 import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { createMcpHandler } from "agents/mcp/server";
 import { authorizationHandler } from "./authorization.ts";
-import { publicOrigin, type Environment, type GrantProperties } from "./environment.ts";
+import { publicOrigin, settingsFromEnvironment, type Environment, type GrantProperties } from "./environment.ts";
 import { repositoryKey, type QueryService } from "./queries.ts";
 import { createServer } from "./tools.ts";
 
@@ -35,7 +35,8 @@ const mcpHandler: ExportedHandlerWithFetch<Environment> = {
 		const properties = ( context as ExecutionContext & { props: GrantProperties } ).props;
 		const fetcher = ( input: string, init?: RequestInit ) => fetch( input, init );
 		const queries = durableQueryService( environment );
-		const handler = createMcpHandler( () => createServer( environment.GITHUB_TOKEN, fetcher, properties.clientName, queries ), {
+		const handler = createMcpHandler( () => createServer( environment.GITHUB_TOKEN, fetcher, properties.clientName,
+			settingsFromEnvironment( environment ), queries ), {
 			route: "/mcp",
 			allowedHostnames: [ environment.DOMAIN ]
 		} );

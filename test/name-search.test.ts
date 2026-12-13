@@ -1,7 +1,10 @@
 import { describe, expect, test } from "vitest";
+import type { Settings } from "../src/environment.ts";
 import type { Fetcher } from "../src/github.ts";
 import { countByNameResult, findByNameResult, globRegex, pathMatches, type RepositoryMatches } from "../src/name-search.ts";
 import { createActions, dispatch } from "../src/tools.ts";
+
+const settings: Settings = { domain: "example.com" };
 
 function matches( pattern: string, path: string ): boolean {
 	return globRegex( pattern ).test( path );
@@ -111,28 +114,28 @@ describe( "find_by_name", () => {
 	};
 
 	test( "searches every repository that the token reaches when no repository is given", async () => {
-		const result = await dispatch( createActions( "token", fetcher, undefined ), "find_by_name", { pattern: "**/*.ico" } );
+		const result = await dispatch( createActions( "token", fetcher, undefined, settings ), "find_by_name", { pattern: "**/*.ico" } );
 		expect( result.content[0]?.text ).toBe( "=== repository: owner/app\nAssets/app.ico\n\n" +
 			"=== repository: owner/web-mcp\nfavicon.ico\n\n" +
 			"=== not searched:\nowner/gone: There is no repository \"owner/gone\", or this server has no access to it." );
 	} );
 
 	test( "searches the repositories whose names match a pattern", async () => {
-		const result = await dispatch( createActions( "token", fetcher, undefined ), "count_by_name",
+		const result = await dispatch( createActions( "token", fetcher, undefined, settings ), "count_by_name",
 			{ pattern: "**/*.ico", repository: "*MCP*" } );
 		expect( result.content[0]?.text ).toBe( "1 matching file in 1 repository, of 1 repository searched.\nowner/web-mcp: 1" );
 	} );
 
 	test( "searches one repository without listing the others", async () => {
 		requested.length = 0;
-		const result = await dispatch( createActions( "token", fetcher, undefined ), "find_by_name",
+		const result = await dispatch( createActions( "token", fetcher, undefined, settings ), "find_by_name",
 			{ pattern: "*.md", repository: "owner/app" } );
 		expect( result.content[0]?.text ).toBe( "README.md" );
 		expect( requested ).not.toContain( "/user/repos" );
 	} );
 
 	test( "refuses a repository pattern that matches nothing", async () => {
-		const result = await dispatch( createActions( "token", fetcher, undefined ), "find_by_name",
+		const result = await dispatch( createActions( "token", fetcher, undefined, settings ), "find_by_name",
 			{ pattern: "*", repository: "nothing*" } );
 		expect( result.isError ).toBe( true );
 		expect( result.content[0]?.text ).toContain( "No repository that the token reaches matches" );

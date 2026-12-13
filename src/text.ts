@@ -55,30 +55,29 @@ export function textWithInsertion( text: string, path: string, anchorPassage: st
 	return text.slice( 0, index ) + insertion + text.slice( index );
 }
 
-const unknownApp: Signature = { name: "Unknown", email: "unknown@example.com" };
-
 /**
  * [Claude] Returns the name and address of the app that registered with the `client_name`, which its commits name as
- * author and co-author.
+ * author and co-author; the address is at the domain of the server.
  */
-export function appFromClientName( clientName: string | undefined ): Signature {
+export function appFromClientName( clientName: string | undefined, domain: string ): Signature {
+	const unknownApp: Signature = { name: "Unknown", email: `unknown@${domain}` };
 	const name = ( clientName ?? "" ).replace( /[<>]/g, "" ).replace( /\s+/g, " " ).trim();
 	if( name === "" )
 		return unknownApp;
 	const localPart = name.toLowerCase().replace( /[^a-z0-9]+/g, "-" ).replace( /^-+|-+$/g, "" );
 	if( localPart === "" )
 		return unknownApp;
-	return { name, email: `${localPart}@example.com` };
+	return { name, email: `${localPart}@${domain}` };
 }
 
 /**
  * [Claude] Returns the commit that the app makes with the message: authored by the app, with a `Co-Authored-By:` line
  * that also names the app, as the commits of Claude Code do.
  */
-export function commitFromMessage( message: string, clientName: string | undefined ): CommitDescription {
+export function commitFromMessage( message: string, clientName: string | undefined, domain: string ): CommitDescription {
 	const summary = message.trim();
 	if( summary === "" )
 		throw new ToolFailure( "The commit message is empty. Say briefly what changed." );
-	const app = appFromClientName( clientName );
+	const app = appFromClientName( clientName, domain );
 	return { message: `${summary}\n\nCo-Authored-By: ${app.name} <${app.email}>\n`, author: app };
 }

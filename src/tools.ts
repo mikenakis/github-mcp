@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod";
+import type { Settings } from "./environment.ts";
 import { ToolFailure } from "./failure.ts";
 import { fieldQueryProblem, fieldTests, type FieldQuery } from "./field-search.ts";
 import { listing, maximumOperationCount, maximumReadBytes, maximumWriteBytes, readFiles, readFolder, writeFiles, type FileOperation } from "./files.ts";
@@ -141,7 +142,7 @@ const listingPreamble = "Call the tool `multitool` with `action` set to one of t
 	"list_commits and show_commit show what changed when, and by whom. list_repositories lists the repositories. " +
 	"list_workflow_runs and show_workflow_run show the GitHub Actions runs of a repository, and why a run failed.";
 
-export function createActions( token: string, fetcher: Fetcher, clientName: string | undefined,
+export function createActions( token: string, fetcher: Fetcher, clientName: string | undefined, settings: Settings,
 	queries: QueryService = localQueryService( token, fetcher ) ): Action[] {
 	// [Claude] Keep each opened repository for as long as the actions live, so that its default branch is looked up
 	// once per repository instead of once per call.
@@ -487,7 +488,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 						case "delete": return { operation: "delete", path, version: operation.version };
 					}
 				} );
-				return success( await writeFiles( await open( repository ), checked, commitFromMessage( message, clientName ),
+				return success( await writeFiles( await open( repository ), checked, commitFromMessage( message, clientName, settings.domain ),
 					blobs => remember( repository, blobs ) ) );
 			} ),
 
@@ -495,7 +496,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			z.object( { repository: repositoryField, from_path: fromField, to_path: toField, message: messageField } ),
 			async ( { repository, from_path, to_path, message } ) => {
 				const moves = [ { from: repositoryPathFromUserPath( from_path ), to: repositoryPathFromUserPath( to_path ) } ];
-				return await moveAndCommit( await open( repository ), moves, commitFromMessage( message, clientName ),
+				return await moveAndCommit( await open( repository ), moves, commitFromMessage( message, clientName, settings.domain ),
 					blobs => remember( repository, blobs ) );
 			} ),
 
@@ -509,7 +510,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			} ),
 			async ( { repository, moves, message } ) => {
 				const checked = moves.map( move => ( { from: repositoryPathFromUserPath( move.from_path ), to: repositoryPathFromUserPath( move.to_path ) } ) );
-				return await moveAndCommit( await open( repository ), checked, commitFromMessage( message, clientName ),
+				return await moveAndCommit( await open( repository ), checked, commitFromMessage( message, clientName, settings.domain ),
 					blobs => remember( repository, blobs ) );
 			} ),
 
@@ -634,10 +635,10 @@ const toolDescription = "Works with the GitHub repositories of the token: reads,
 	`Call it with action "${listingActionName}" first in every conversation, to learn the actions and their parameters; ` +
 	"then call it with action set to the name of an action and parameters set to the parameters of that action.";
 
-export function createServer( token: string, fetcher: Fetcher, clientName: string | undefined,
+export function createServer( token: string, fetcher: Fetcher, clientName: string | undefined, settings: Settings,
 	queries: QueryService ): McpServer {
 	const server = new McpServer( { name: "github-mcp", version: "1.0.0" }, { instructions: serverInstructions } );
-	const actions = createActions( token, fetcher, clientName, queries );
+	const actions = createActions( token, fetcher, clientName, settings, queries );
 	server.registerTool( toolName, {
 		description: toolDescription,
 		inputSchema: z.object( {

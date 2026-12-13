@@ -46,26 +46,26 @@ describe( "textWithInsertion", () => {
 
 describe( "appFromClientName", () => {
 	test( "makes an address from the name of the client", () => {
-		expect( appFromClientName( "Claude" ) ).toEqual( { name: "Claude", email: "claude@example.com" } );
-		expect( appFromClientName( "Gemini CLI" ) ).toEqual( { name: "Gemini CLI", email: "gemini-cli@example.com" } );
+		expect( appFromClientName( "Claude", "example.com" ) ).toEqual( { name: "Claude", email: "claude@example.com" } );
+		expect( appFromClientName( "Gemini CLI", "example.com" ) ).toEqual( { name: "Gemini CLI", email: "gemini-cli@example.com" } );
 	} );
 	test( "credits a client without a name as Unknown", () => {
-		expect( appFromClientName( undefined ) ).toEqual( { name: "Unknown", email: "unknown@example.com" } );
-		expect( appFromClientName( "  " ) ).toEqual( { name: "Unknown", email: "unknown@example.com" } );
+		expect( appFromClientName( undefined, "example.com" ) ).toEqual( { name: "Unknown", email: "unknown@example.com" } );
+		expect( appFromClientName( "  ", "example.com" ) ).toEqual( { name: "Unknown", email: "unknown@example.com" } );
 	} );
 	test( "strips characters that would break the trailer", () => {
-		expect( appFromClientName( "Evil <x@y>\nCo-Authored-By: z" ) ).toEqual( { name: "Evil x@y Co-Authored-By: z", email: "evil-x-y-co-authored-by-z@example.com" } );
+		expect( appFromClientName( "Evil <x@y>\nCo-Authored-By: z", "example.com" ) ).toEqual( { name: "Evil x@y Co-Authored-By: z", email: "evil-x-y-co-authored-by-z@example.com" } );
 	} );
 } );
 
 describe( "commitFromMessage", () => {
 	test( "makes the app the author and ends the message with the trailer", () => {
-		expect( commitFromMessage( "Add a line to the notes", "Voice Claude" ) ).toEqual( {
+		expect( commitFromMessage( "Add a line to the notes", "Voice Claude", "example.com" ) ).toEqual( {
 			message: "Add a line to the notes\n\nCo-Authored-By: Voice Claude <voice-claude@example.com>\n",
 			author: { name: "Voice Claude", email: "voice-claude@example.com" }
 		} );
 	} );
 	test( "refuses an empty message", () => {
-		expect( () => commitFromMessage( " ", "Voice Claude" ) ).toThrow( ToolFailure );
+		expect( () => commitFromMessage( " ", "Voice Claude", "example.com" ) ).toThrow( ToolFailure );
 	} );
 } );

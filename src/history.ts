@@ -28,7 +28,7 @@ const dateFormat = new Intl.DateTimeFormat( "en-GB", {
 
 /**
  * [Claude] The co-author lines that GitHub MCP and Claude Code append to their commit messages, e.g.
- * "Co-Authored-By: Claude.ai <claude.ai@example.com>"; the first group is the name.
+ * "Co-Authored-By: Claude <claude@github-mcp.example.com>"; the first group is the name.
  */
 const coAuthorTrailerPattern = /^Co-Authored-By:\s*([^<\n]*?)\s*<[^>\n]*>\s*$/gim;
 
