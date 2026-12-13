@@ -37,7 +37,7 @@ const mcpHandler: ExportedHandlerWithFetch<Environment> = {
 		const queries = durableQueryService( environment );
 		const handler = createMcpHandler( () => createServer( environment.GITHUB_TOKEN, fetcher, properties.clientName, queries ), {
 			route: "/mcp",
-			allowedHostnames: [ new URL( publicOrigin ).hostname ]
+			allowedHostnames: [ environment.DOMAIN ]
 		} );
 		return await handler( request, environment, context );
 	}
@@ -45,18 +45,35 @@ const mcpHandler: ExportedHandlerWithFetch<Environment> = {
 
 type ExportedHandlerWithFetch<E> = ExportedHandler<E> & Required<Pick<ExportedHandler<E>, "fetch">>;
 
-export default new OAuthProvider<Environment>( {
-	apiRoute: "/mcp",
-	apiHandler: mcpHandler,
-	defaultHandler: authorizationHandler,
-	authorizeEndpoint: "/authorize",
-	tokenEndpoint: "/token",
-	clientRegistrationEndpoint: "/register",
-	scopesSupported: [ scope ],
-	refreshTokenTTL: ninetyDaysInSeconds,
-	refreshTokenIdleTTL: ninetyDaysInSeconds,
-	resourceMetadata: {
-		resource: `${publicOrigin}/mcp`,
-		authorization_servers: [ publicOrigin ]
+/**
+ * [Claude] Returns the OAuth provider, which serves the endpoints of the sign-in and passes the MCP requests on to
+ * `mcpHandler`.
+ * Its metadata names the public origin, which comes from the environment, so it is made at the first request instead
+ * of when the module loads.
+ */
+function oauthProvider( origin: string ): OAuthProvider<Environment> {
+	return new OAuthProvider<Environment>( {
+		apiRoute: "/mcp",
+		apiHandler: mcpHandler,
+		defaultHandler: authorizationHandler,
+		authorizeEndpoint: "/authorize",
+		tokenEndpoint: "/token",
+		clientRegistrationEndpoint: "/register",
+		scopesSupported: [ scope ],
+		refreshTokenTTL: ninetyDaysInSeconds,
+		refreshTokenIdleTTL: ninetyDaysInSeconds,
+		resourceMetadata: {
+			resource: `${origin}/mcp`,
+			authorization_servers: [ origin ]
+		}
+	} );
+}
+
+let provider: OAuthProvider<Environment> | undefined;
+
+export default {
+	fetch( request, environment, context ) {
+		provider ??= oauthProvider( publicOrigin( environment ) );
+		return provider.fetch( request, environment, context );
 	}
-} );
+} satisfies ExportedHandlerWithFetch<Environment>;

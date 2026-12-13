@@ -72,7 +72,7 @@ async function handleConsent( request: Request, environment: Environment ): Prom
 	const upstream = await oauth.beginUpstream( approved.request, { data: { verifier }, headers: approved.headers } );
 	const githubUrl = new URL( githubAuthorizeUrl );
 	githubUrl.searchParams.set( "client_id", environment.GITHUB_OAUTH_CLIENT_ID );
-	githubUrl.searchParams.set( "redirect_uri", `${publicOrigin}/callback` );
+	githubUrl.searchParams.set( "redirect_uri", `${publicOrigin( environment )}/callback` );
 	githubUrl.searchParams.set( "state", upstream.state );
 	githubUrl.searchParams.set( "code_challenge", await codeChallengeFromVerifier( verifier ) );
 	githubUrl.searchParams.set( "code_challenge_method", "S256" );
@@ -123,7 +123,7 @@ async function githubTokenFromCode( environment: Environment, code: string, veri
 			client_id: environment.GITHUB_OAUTH_CLIENT_ID,
 			client_secret: environment.GITHUB_OAUTH_CLIENT_SECRET,
 			code,
-			redirect_uri: `${publicOrigin}/callback`,
+			redirect_uri: `${publicOrigin( environment )}/callback`,
 			code_verifier: verifier
 		} )
 	} );

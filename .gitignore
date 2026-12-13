@@ -6,3 +6,6 @@ node_modules/
 
 # [Claude] Secrets for `wrangler dev`, which must never be committed.
 .dev.vars*
+
+# [Claude] The settings of one installation, made from wrangler.example.jsonc.
+wrangler.jsonc

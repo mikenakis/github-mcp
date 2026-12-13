@@ -1,20 +1,22 @@
 import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import type { RepositoryCache } from "./repository-cache.ts";
 
-/**
- * [Claude] The OAuth provider is configured when the module loads, before any environment exists, so the public
- * origin is a constant here instead of a variable in `wrangler.jsonc`.
- */
-export const publicOrigin = "https://github-mcp.example.com";
-
 export interface Environment {
 	OAUTH_KV: KVNamespace;
 	OAUTH_PROVIDER: OAuthHelpers;
 	REPOSITORY_CACHE: DurableObjectNamespace<RepositoryCache>;
+	DOMAIN: string;
 	ALLOWED_GITHUB_LOGIN: string;
 	GITHUB_TOKEN: string;
 	GITHUB_OAUTH_CLIENT_ID: string;
 	GITHUB_OAUTH_CLIENT_SECRET: string;
+}
+
+/**
+ * [Claude] Returns the origin at which the Worker is reached, made from the domain of its custom domain route.
+ */
+export function publicOrigin( environment: Environment ): string {
+	return `https://${environment.DOMAIN}`;
 }
 
 /**

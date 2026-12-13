@@ -1,3 +1,6 @@
+// [Claude] Wrangler reads its settings from `wrangler.jsonc`, which is not committed, because it holds the domain and the
+// GitHub account of one installation.
+// To set up an installation, copy this file to `wrangler.jsonc` and replace the domain and the account in it.
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
 	"name": "github-mcp",
@@ -6,6 +9,7 @@
 	// `CLOUDFLARE_ACCOUNT_ID`, or, without it, the only account that the API token can reach.
 	"compatibility_date": "2026-11-01",
 	"compatibility_flags": [ "nodejs_compat" ],
+	// [Claude] The domain of the custom domain route is also the value of the variable DOMAIN below.
 	"routes": [
 		{ "pattern": "github-mcp.example.com", "custom_domain": true }
 	],
@@ -30,7 +34,9 @@
 		"RepositoryCache": { "type": "durable-object", "storage": "sqlite" }
 	},
 	"vars": {
-		"ALLOWED_GITHUB_LOGIN": "owner"
+		"DOMAIN": "github-mcp.example.com",
+		// [Claude] The GitHub account that may sign in; every other account is turned away.
+		"ALLOWED_GITHUB_LOGIN": "your-github-login"
 	}
 	// [Claude] The secrets GITHUB_TOKEN, GITHUB_OAUTH_CLIENT_ID and GITHUB_OAUTH_CLIENT_SECRET are set with
 	// `wrangler secret put`, never written here.
