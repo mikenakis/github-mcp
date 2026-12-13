@@ -17,7 +17,8 @@ export const authorizationHandler: ExportedHandler<Environment> = {
 			if( url.pathname === "/callback" && request.method === "GET" )
 				return await handleGitHubCallback( request, environment );
 			if( url.pathname === "/" )
-				return new Response( "GitHub MCP: an MCP server for the Markdown files of one GitHub repository.\n", { headers: { "Content-Type": "text/plain; charset=utf-8" } } );
+				return new Response( "GitHub MCP: an MCP server that reads, searches and edits the files of the GitHub " +
+					"repositories that its token reaches. Its MCP endpoint is /mcp.\n", { headers: { "Content-Type": "text/plain; charset=utf-8" } } );
 			return new Response( "Not found\n", { status: 404 } );
 		} catch( error ) {
 			if( error instanceof AuthorizationError ) {
@@ -48,7 +49,7 @@ function consentBody( description: ConsentDescription, handle: string ): string 
 		? "<p><strong>Warning:</strong> the answer goes to a program on this computer, which may not be the app it claims to be.</p>"
 		: "";
 	return `
-		<p><strong>${escaped( description.clientName )}</strong> asks to read and change the files of the repository.</p>
+		<p><strong>${escaped( description.clientName )}</strong> asks to read and change the files of every GitHub repository that this server reaches, and to create repositories.</p>
 		<p>The answer goes to <strong>${escaped( description.redirectHost )}</strong>.</p>
 		${loopbackWarning}
 		<p>Allowing it takes you to GitHub to confirm who you are.</p>
