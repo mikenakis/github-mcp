@@ -2,6 +2,8 @@
 	"$schema": "node_modules/wrangler/config-schema.json",
 	"name": "github-mcp",
 	"main": "src/index.ts",
+	// [Claude] No `account_id` is given here, so Wrangler takes the account from the environment variable
+	// `CLOUDFLARE_ACCOUNT_ID`, or, without it, the only account that the API token can reach.
 	"compatibility_date": "2026-11-01",
 	"compatibility_flags": [ "nodejs_compat" ],
 	"routes": [
@@ -13,7 +15,8 @@
 	// writes for every failed request to GitHub.
 	"observability": { "enabled": true },
 	"kv_namespaces": [
-		// [Claude] The namespace is titled "github-mcp-OAUTH_KV" on Cloudflare, after the Worker it belongs to.
+		// [Claude] No `id` is given here, so Wrangler binds the namespace that the deployed Worker already has under
+		// `OAUTH_KV`, and on the first deploy creates one, titled "github-mcp-OAUTH_KV" after the Worker.
 		{ "binding": "OAUTH_KV" }
 	],
 	// [Claude] Each repository gets one RepositoryCache, which keeps copies of its blobs in SQLite storage, the only
