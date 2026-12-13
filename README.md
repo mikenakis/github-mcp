@@ -4,7 +4,7 @@ A remote MCP server, running as a Cloudflare Worker at `https://github-mcp.examp
 claude.ai read and edit the text files of the GitHub repositories of the token. Every change is a commit authored by the app
 that made it, with a `Co-Authored-By:` line that also names the app.
 
-The server offers one tool, `github`, which takes the name of an action and the parameters of that action. The action
+The server offers one tool, `multitool`, which takes the name of an action and the parameters of that action. The action
 `list_actions` describes all the others (`read_files`, `write_files`, `search`, `move_files`, `list_commits` and so on).
 Every action that works on files takes the repository as `owner/name`, and works on its default branch. The Claude app
 resets the "always allow" permission of a tool whenever its definition changes, so the name, description and schema of

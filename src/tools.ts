@@ -99,7 +99,7 @@ export async function moveAndCommit( repository: GitHubRepository, moves: Move[]
 }
 
 /**
- * [Claude] Represents one action of the tool `github`: what `list_actions` says about it, the parameters it accepts,
+ * [Claude] Represents one action of the tool `multitool`: what `list_actions` says about it, the parameters it accepts,
  * and the code that runs it.
  */
 export interface Action {
@@ -118,10 +118,10 @@ export const listingActionName = "list_actions";
 
 /**
  * [Claude] Is the text that `list_actions` returns before the actions themselves.
- * Unlike the name, description and schema of the tool `github`, this text and the actions can change at any time,
+ * Unlike the name, description and schema of the tool `multitool`, this text and the actions can change at any time,
  * because the client never sees them as part of a tool definition.
  */
-const listingPreamble = "Call the tool `github` with `action` set to one of the action names below and `parameters` " +
+const listingPreamble = "Call the tool `multitool` with `action` set to one of the action names below and `parameters` " +
 	"set to an object with the parameters of that action, as described by its JSON schema. " +
 	"Every action that works on files takes the repository as owner/name, and works on its default branch. " +
 	"Every change is a commit. write_files makes every change to files, to one file or many, in one commit; prefer its " +
@@ -588,7 +588,7 @@ export function actionListing( actions: Action[] ): string {
 }
 
 /**
- * [Claude] Runs the action that a call of the tool `github` names, after checking its parameters against the schema
+ * [Claude] Runs the action that a call of the tool `multitool` names, after checking its parameters against the schema
  * of the action.
  * Parameters given as a JSON string are accepted too, because models sometimes encode a nested object that way.
  */
@@ -623,9 +623,9 @@ export async function dispatch( actions: Action[], name: string, parameters: unk
  * description and schema of the tool, and the instructions of the server, are fixed text that must never change;
  * actions are added and changed behind the tool, in `createActions`.
  */
-export const toolName = "github";
+export const toolName = "multitool";
 
-const serverInstructions = "Gives access to the GitHub repositories of the token through one tool, `github`. " +
+const serverInstructions = "Gives access to the GitHub repositories of the token through one tool, `multitool`. " +
 	`Before the first other use of the tool in a conversation, call it with action "${listingActionName}", which ` +
 	"describes every action and its parameters; then call it with the name of an action and the parameters of that action.";
 
