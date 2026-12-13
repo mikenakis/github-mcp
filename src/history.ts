@@ -4,8 +4,8 @@ import type { Commit, CommitFile } from "./github.ts";
 const shortIdLength = 7;
 
 /**
- * [Claude] The diff that `commitDetail` returns is cut at this many characters, because the main client is voice
- * Claude, which mostly needs the gist; a client that needs more can ask for one file at a time.
+ * [Claude] The diff that `commitDetail` returns is cut at this many characters, because a client that reads the result
+ * aloud mostly needs the gist; a client that needs more can ask for one file at a time.
  */
 export const maximumDiffLength = 10_000;
 

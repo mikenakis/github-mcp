@@ -371,7 +371,7 @@ export class GitHubRepository {
 	static async open( token: string, fullName: string, fetcher: Fetcher ): Promise<GitHubRepository> {
 		const match = repositoryNamePattern.exec( fullName.trim() );
 		if( match === null || match[2] === "." || match[2] === ".." )
-			throw new ToolFailure( `"${fullName}" is not a repository name; give it as owner/name, e.g. "owner/repository".` );
+			throw new ToolFailure( `"${fullName}" is not a repository name; give it as owner/name, e.g. "octocat/hello-world".` );
 		const owner = match[1]!;
 		const name = match[2]!;
 		const response = await fetcher( `${apiOrigin}/repos/${owner}/${name}`, { method: "GET", headers: requestHeaders( token, "application/vnd.github+json" ) } );

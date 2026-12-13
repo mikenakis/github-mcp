@@ -40,8 +40,8 @@ async function guarded( body: () => Promise<ToolResult> ): Promise<ToolResult> {
 }
 
 const repositoryField = z.string().min( 1 ).describe( "The GitHub repository, as owner/name, e.g. " +
-	"\"owner/repository\". The action works on its default branch." );
-const pathField = z.string().describe( "Path of the file, relative to the root of the repository, e.g. \"notes.md\"." );
+	"\"octocat/hello-world\". The action works on its default branch." );
+const pathField = z.string().describe( "Path of the file, relative to the root of the repository, e.g. \"docs/notes.md\"." );
 const messageField = z.string().describe( "A one-line commit message saying what changed." );
 const versionField = z.string().min( 1 );
 const optionalVersionField = versionField.optional().describe( "The version of the file that read_file, read_files or " +
@@ -131,8 +131,8 @@ const listingPreamble = "Call the tool `multitool` with `action` set to one of t
 	"read_files (or read_folder) call for all the reads, instead of one call per file. " +
 	"search returns every line that contains all of the given phrases and none of the excluded ones, always up to " +
 	"date, and says when it cuts the result short; count counts the matching lines and files. " +
-	"find_files returns the paths of the files whose \"field: value\" lines meet conditions (e.g. the open items of the " +
-	"tasks whose assignee is John Smith, without the tag errands, that are due by today), optionally sorted by such values; " +
+	"find_files returns the paths of the files whose \"field: value\" lines meet conditions (e.g. the open tasks whose " +
+	"assignee is John Smith, without the tag errands, that are due by today), optionally sorted by such values; " +
 	"count_files counts them. Prefer them to searching an index for such questions, and put all the filtering in the " +
 	"conditions. " +
 	"find_by_name finds files by their paths with a glob pattern, binary files such as images and icons included, in " +
@@ -173,7 +173,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 		phrase: phrasesField.describe( "The text to look for, as it appears in the files; or a list of such texts, " +
 			"which a line must all contain, in any order." ),
 		exclude: phrasesField.optional().describe( "A text, or a list of texts, that a line must not contain; e.g. " +
-			"[\"#errands\", \"#reminder\"]." ),
+			"[\"#draft\", \"#archived\"]." ),
 		folder: folderField
 	} );
 	function asList( value: string | string[] | undefined ): string[] {
@@ -200,7 +200,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			test: z.enum( fieldTests ).describe( "equals, not_equals, less, greater, less_or_equal, greater_or_equal: " +
 				"some value of the field compares so with the value. contains: some value contains the value. matches: " +
 				"some value matches the value as a JavaScript regular expression, anywhere in the value unless anchored " +
-				"with ^ and $. Caution: a wrong pattern gives a wrong answer that voice Claude cannot check, so use " +
+				"with ^ and $. Caution: a wrong pattern gives a wrong answer that the caller cannot check, so use " +
 				"matches only when the other tests cannot express the condition, and keep the pattern simple. missing: the " +
 				"field has no value at all." ),
 			value: z.string().optional().describe( "The value to compare with, or for matches the regular expression; " +
@@ -267,8 +267,8 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			"\"**/*.ico\" for every .ico file at any depth, root included, \"src/*.{ts,js}\" for the TypeScript and " +
 			"JavaScript files directly under src." ),
 		repository: z.string().optional().describe( "The repository as owner/name; or a glob pattern over the names of " +
-			"the repositories that the token reaches, matched against owner/name if it contains a /, else against the name alone " +
-			"(e.g. \"*mcp*\" or \"Acme.*\"); omit to search every repository that the token reaches." )
+			"the repositories that the token of the server reaches, matched against owner/name if it contains a /, else " +
+			"against the name alone (e.g. \"*mcp*\" or \"Acme.*\"); omit to search every one of them." )
 	} );
 	async function nameSearch( kind: "find" | "count", pattern: string, repository: string | undefined ): Promise<ToolResult> {
 		// [Claude] Refuse a malformed pattern before asking GitHub anything.
@@ -282,7 +282,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 				.filter( fullName => repositoryPattern.test( fullName ) )
 				.sort( ( a, b ) => a.toLowerCase() < b.toLowerCase() ? -1 : a.toLowerCase() > b.toLowerCase() ? 1 : 0 );
 			if( targets.length === 0 )
-				throw new ToolFailure( `No repository that the token reaches matches "${named}".` );
+				throw new ToolFailure( `No repository that the token of the server reaches matches "${named}".` );
 		}
 		const results = await Promise.all( targets.map( async target =>
 			( { repository: target, matches: await queries.matchPaths( target, pattern ) } ) ) );
@@ -347,7 +347,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 		action( "search", "Finds every line of the text files of the repository that contains the phrase (or every one of " +
 			"a list of phrases) and none of the excluded phrases, ignoring case, and returns the lines grouped by file, with " +
 			"line numbers. The phrases are plain text, not patterns. A space in a phrase also matches \"%20\", so a file " +
-			"name such as \"Team Notes.md\" also finds the Markdown links to that file. It reads the current files, " +
+			"name such as \"Meeting notes.md\" also finds the Markdown links to that file. It reads the current files, " +
 			`so it sees changes at once. It shows at most ${maximumMatchCount} lines; when there are more, the result ` +
 			"starts with \"TRUNCATED:\" and the total number of matching lines and files.",
 			searchParameters,
@@ -369,8 +369,8 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			"compares them as numbers instead, and a value that is not a number then fails every test. With list, the " +
 			"values are the items of the lines that start with \"- \" right under the field line, as in a list of tags. " +
 			`It lists at most ${maximumMatchCount} paths; when there are more, the result starts with "TRUNCATED:". ` +
-			"Example, the open tasks of John Smith without the tag errands that are due by 2026-12-03, soonest " +
-			"first: folder \"docs\", conditions [{field: \"assignee\", test: \"equals\", value: \"John Smith\"}, " +
+			"Example, the open tasks of John Smith without the tag errands that are due by 2026-12-03, soonest first: " +
+			"folder \"docs\", conditions [{field: \"assignee\", test: \"equals\", value: \"John Smith\"}, " +
 			"{field: \"tags\", list: true, test: \"matches\", value: \"^errands(/|$)\", not: true}, {field: \"completed\", " +
 			"test: \"missing\"}, {field: \"due\", test: \"greater\", value: \"2026-12-03\", not: true}], sort [{field: " +
 			"\"due\"}]; the expression catches the tag errands and the tags nested under it, such as " +
@@ -514,9 +514,9 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 					blobs => remember( repository, blobs ) );
 			} ),
 
-		action( "list_repositories", "Lists the repositories that the token reaches, each with its name as owner/name, whether it is " +
-			"public or private, its description, its default branch, the date of its last push, and whether it is archived " +
-			"or a fork; all of them in one answer.",
+		action( "list_repositories", "Lists the repositories that the token of the server reaches, each with its name as " +
+			"owner/name, whether it is public or private, its description, its default branch, the date of its last push, " +
+			"and whether it is archived or a fork; all of them in one answer.",
 			z.object( {
 				visibility: z.enum( [ "all", "public", "private" ] ).optional().describe( "Which repositories to list; all " +
 					"if omitted." ),
@@ -560,14 +560,15 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 				return success( runDetail( run, jobs, logs, lines ?? defaultLogLineCount, settings.timeZone ) );
 			} ),
 
-		// [Claude] Offer no action that deletes a repository, by design; the git history cannot undo that.
-		action( "create_repository", "Creates a new repository in the GitHub account of the token, with a README as its first " +
-			"commit, so that the other actions can work on it at once. Fails if a repository with that name already exists.",
+		// [Claude] Offer no action that deletes a repository, because the git history cannot undo that.
+		action( "create_repository", "Creates a new repository in the GitHub account of the token of the server, with a " +
+			"README as its first commit, so that the other actions can work on it at once. Fails if a repository with that " +
+			"name already exists.",
 			z.object( {
 				name: z.string().min( 1 ).describe( "The name of the new repository, without the owner, e.g. \"my-project\"; " +
 					"letters, digits, \".\", \"-\" and \"_\" only." ),
 				description: z.string().optional().describe( "A short description of the repository, shown on GitHub." ),
-				private: z.boolean().optional().describe( "Whether only the owner can see the repository; true if omitted. " +
+				private: z.boolean().optional().describe( "Whether the repository is private; true if omitted. " +
 					"Pass false only when the user asked for a public repository." )
 			} ),
 			async ( { name, description, private: isPrivate } ) => {
@@ -627,11 +628,11 @@ export async function dispatch( actions: Action[], name: string, parameters: unk
  */
 export const toolName = "multitool";
 
-const serverInstructions = "Gives access to the GitHub repositories of the token through one tool, `multitool`. " +
+const serverInstructions = "Gives access to GitHub repositories through one tool, `multitool`. " +
 	`Before the first other use of the tool in a conversation, call it with action "${listingActionName}", which ` +
 	"describes every action and its parameters; then call it with the name of an action and the parameters of that action.";
 
-const toolDescription = "Works with the GitHub repositories of the token: reads, searches and edits their files, moves and " +
+const toolDescription = "Works with GitHub repositories: reads, searches and edits their files, moves and " +
 	"deletes files, shows their history, and more. " +
 	`Call it with action "${listingActionName}" first in every conversation, to learn the actions and their parameters; ` +
 	"then call it with action set to the name of an action and parameters set to the parameters of that action.";

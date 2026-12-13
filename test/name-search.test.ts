@@ -138,6 +138,6 @@ describe( "find_by_name", () => {
 		const result = await dispatch( createActions( "token", fetcher, undefined, settings ), "find_by_name",
 			{ pattern: "*", repository: "nothing*" } );
 		expect( result.isError ).toBe( true );
-		expect( result.content[0]?.text ).toContain( "No repository that the token reaches matches" );
+		expect( result.content[0]?.text ).toContain( "No repository that the token of the server reaches matches" );
 	} );
 } );
