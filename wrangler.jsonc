@@ -24,13 +24,11 @@
 	"durable_objects": {
 		"bindings": [ { "name": "REPOSITORY_CACHE", "class_name": "RepositoryCache" } ]
 	},
-	// [Claude] Cloudflare requires the migrations already applied to stay listed, so v2 and v3 stay here although
-	// LongCallTestLogObject, the log of a long-call test of 2026-11-25, no longer exists; v3 deletes it with its storage.
-	"migrations": [
-		{ "tag": "v1", "new_sqlite_classes": [ "RepositoryCache" ] },
-		{ "tag": "v2", "new_sqlite_classes": [ "LongCallTestLogObject" ] },
-		{ "tag": "v3", "deleted_classes": [ "LongCallTestLogObject" ] }
-	],
+	// [Claude] The Durable Object classes are declared in `exports` rather than in `migrations`, because Cloudflare
+	// reconciles `exports` against the deployed Worker on each deploy and so needs no list of the steps applied before.
+	"exports": {
+		"RepositoryCache": { "type": "durable-object", "storage": "sqlite" }
+	},
 	"vars": {
 		"ALLOWED_GITHUB_LOGIN": "owner"
 	}
