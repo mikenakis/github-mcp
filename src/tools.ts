@@ -4,12 +4,12 @@ import type { Settings } from "./environment.ts";
 import { ToolFailure } from "./failure.ts";
 import { fieldQueryProblem, fieldTests, type FieldQuery } from "./field-search.ts";
 import { listing, maximumOperationCount, maximumReadBytes, maximumWriteBytes, readFiles, readFolder, writeFiles, type FileOperation } from "./files.ts";
-import { createRepository, gitBlobSha, GitHubRepository, listRepositories, maximumCommitCount, type CommitDescription, type Fetcher, type TreeChange } from "./github.ts";
+import { createRepository, GitHubRepository, listRepositories, maximumCommitCount, type CommitDescription, type Fetcher, type TreeChange } from "./github.ts";
 import { commitDetail, commitListing } from "./history.ts";
-import { isNote, planMoves, type Move } from "./links.ts";
+import { plannedRelocations, type Move } from "./moves.ts";
 import { countByNameResult, findByNameResult, globRegex, isGlob } from "./name-search.ts";
 import { localQueryService, type NewBlob, type QueryRequest, type QueryService } from "./queries.ts";
-import { isSearchable, maximumMatchCount } from "./search.ts";
+import { maximumMatchCount } from "./search.ts";
 import { commitFromMessage, repositoryPathFromUserPath } from "./text.ts";
 import { defaultLogLineCount, defaultRunCount, maximumLogLineCount, maximumLoggedJobCount, maximumRunCount, repositoryListing,
 	runDetail, runListing } from "./workflows.ts";
@@ -55,47 +55,31 @@ function optionalRepositoryPath( userPath: string | undefined ): string | undefi
 }
 
 /**
- * [Claude] Applies the moves in one commit, together with the link changes that they need, and returns the report.
+ * [Claude] Applies the moves in one commit, changing nothing else, and returns the report.
+ * [Claude] The blobs keep their SHAs, so the cache of the repository already holds them.
  */
-export async function moveAndCommit( repository: GitHubRepository, moves: Move[], commit: CommitDescription,
-	remember: ( blobs: NewBlob[] ) => Promise<void> = async () => {} ): Promise<ToolResult> {
+export async function moveAndCommit( repository: GitHubRepository, moves: Move[], commit: CommitDescription ): Promise<ToolResult> {
 	const snapshot = await repository.snapshot();
 	for( const move of moves )
 		for( const other of snapshot.otherPaths )
 			if( other === move.from || other.startsWith( move.from + "/" ) )
 				throw new ToolFailure( `"${other}" is a submodule or link, which this server cannot move.` );
-	const notes = await repository.readTexts( snapshot.files.filter( file => isNote( file.path ) ) );
-	const plan = planMoves( snapshot.files.map( file => file.path ), notes, moves );
+	const relocated = plannedRelocations( snapshot.files.map( file => file.path ), moves );
 
 	// [Claude] Key the changes by path, so that a path vacated by one move and taken by another gets only the new entry.
 	const files = new Map( snapshot.files.map( file => [ file.path, file ] ) );
 	const changes = new Map<string, TreeChange>();
-	for( const { from } of plan.relocated )
+	for( const { from } of relocated )
 		changes.set( from, { path: from, mode: files.get( from )!.mode, sha: null } );
-	const sources = new Map( plan.relocated.map( ( { from, to } ) => [ to, from ] ) );
-	for( const [ to, from ] of sources ) {
+	for( const { from, to } of relocated ) {
 		const file = files.get( from )!;
-		const text = plan.rewrites.get( to );
-		changes.set( to, text === undefined ? { path: to, mode: file.mode, sha: file.sha } : { path: to, mode: file.mode, content: text } );
+		changes.set( to, { path: to, mode: file.mode, sha: file.sha } );
 	}
-	for( const [ path, text ] of plan.rewrites )
-		if( !sources.has( path ) )
-			changes.set( path, { path, mode: files.get( path )!.mode, content: text } );
 	await repository.commitChanges( snapshot.commit, snapshot.tree, [ ...changes.values() ], commit );
-	const rewritten = [ ...changes.values() ].flatMap( change => "content" in change && isSearchable( change.path ) ? [ change.content ] : [] );
-	await remember( await Promise.all( rewritten.map( async text => ( { sha: await gitBlobSha( text ), text } ) ) ) );
 
-	const lines: string[] = [];
-	const rewrittenNotes = [ ...plan.rewrites.keys() ];
-	lines.push( `Moved ${plan.relocated.length} files in one commit` + ( plan.rewrittenLinkCount === 0 ? "; no link needed to change." :
-		`, and changed ${plan.rewrittenLinkCount} links in ${rewrittenNotes.length} notes.` ) );
-	if( plan.relocated.length <= maximumListedFileCount )
-		lines.push( "", "Moved:", ...plan.relocated.map( ( { from, to } ) => `${from} → ${to}` ) );
-	if( rewrittenNotes.length > 0 && rewrittenNotes.length <= maximumListedFileCount )
-		lines.push( "", "Links changed in:", ...rewrittenNotes );
-	lines.push( "", `Checked: all ${plan.checkedLinkCount} links in the notes that mention the moved names reach the same targets as before.` );
-	if( plan.mentions.length > 0 )
-		lines.push( "", "These lines still mention an old name in plain text; they were not changed:", ...plan.mentions );
+	const lines = [ `Moved ${relocated.length} files in one commit; links to them were not changed.` ];
+	if( relocated.length <= maximumListedFileCount )
+		lines.push( "", "Moved:", ...relocated.map( ( { from, to } ) => `${from} → ${to}` ) );
 	return success( lines.join( "\n" ) );
 }
 
@@ -137,7 +121,7 @@ const listingPreamble = "Call the tool `multitool` with `action` set to one of t
 	"conditions. " +
 	"find_by_name finds files by their paths with a glob pattern, binary files such as images and icons included, in " +
 	"one repository or in many at once; count_by_name counts them. " +
-	"move_file and move_files move files or folders and fix every link to and from them in the same commit; " +
+	"move_file and move_files move files or folders in one commit, without changing any link; " +
 	"to reorganize, prefer one move_files call over many move_file calls. " +
 	"list_commits and show_commit show what changed when, and by whom. list_repositories lists the repositories. " +
 	"list_workflow_runs and show_workflow_run show the GitHub Actions runs of a repository, and why a run failed.";
@@ -158,13 +142,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 		return repository;
 	}
 
-	const linkRules = "Every Markdown link, reference definition, HTML src or href and wiki link in the repository that " +
-		"points to a moved file or folder is changed to point to its new place, and so is every relative link inside the " +
-		"moved notes, all in the same commit. Before committing, it checks that every affected link still reaches the same " +
-		"target; if not, nothing is changed. Wiki links are resolved relative to the root of the Obsidian vault, the nearest " +
-		"folder above that holds a .obsidian folder, so it refuses to move a file into or out of a vault. " +
-		"It refuses to rename the folder of a blog post, which needs an alias. " +
-		"It fails if a destination already exists.";
+	const moveRules = "Links to and from the moved files are not changed. It fails if a destination already exists.";
 	const phrasesField = z.union( [ z.string().min( 1 ), z.array( z.string().min( 1 ) ).min( 1 ) ] );
 	const folderField = z.string().optional().describe( "A folder, relative to the root of the repository, to search only " +
 		"the files under it; omit to search the whole repository." );
@@ -492,16 +470,15 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 					blobs => remember( repository, blobs ) ) );
 			} ),
 
-		action( "move_file", `Renames or moves one file or folder. ${linkRules}`,
+		action( "move_file", `Renames or moves one file or folder. ${moveRules}`,
 			z.object( { repository: repositoryField, from_path: fromField, to_path: toField, message: messageField } ),
 			async ( { repository, from_path, to_path, message } ) => {
 				const moves = [ { from: repositoryPathFromUserPath( from_path ), to: repositoryPathFromUserPath( to_path ) } ];
-				return await moveAndCommit( await open( repository ), moves, commitFromMessage( message, clientName, settings.domain ),
-					blobs => remember( repository, blobs ) );
+				return await moveAndCommit( await open( repository ), moves, commitFromMessage( message, clientName, settings.domain ) );
 			} ),
 
 		action( "move_files", "Renames or moves several files or folders in one commit, as if all moved at the same moment, so " +
-			`two files can even swap places. ${linkRules} Use it instead of many move_file calls.`,
+			`two files can even swap places. ${moveRules} Use it instead of many move_file calls.`,
 			z.object( {
 				repository: repositoryField,
 				moves: z.array( z.object( { from_path: fromField, to_path: toField } ) ).min( 1 ).max( maximumMoveCount )
@@ -510,8 +487,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			} ),
 			async ( { repository, moves, message } ) => {
 				const checked = moves.map( move => ( { from: repositoryPathFromUserPath( move.from_path ), to: repositoryPathFromUserPath( move.to_path ) } ) );
-				return await moveAndCommit( await open( repository ), checked, commitFromMessage( message, clientName, settings.domain ),
-					blobs => remember( repository, blobs ) );
+				return await moveAndCommit( await open( repository ), checked, commitFromMessage( message, clientName, settings.domain ) );
 			} ),
 
 		action( "list_repositories", "Lists the repositories that the token of the server reaches, each with its name as " +

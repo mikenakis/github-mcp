@@ -21,7 +21,7 @@ action `list_actions` describes all the others:
 - `read_file`, `read_files` and `read_folder` read files, many in one call, at most 80,000 bytes, about what claude.ai
   and Claude Code accept as one tool result.
 - `write_files` applies a list of operations (create, write, replace, insert, delete) in one commit, all or nothing.
-- `move_file` and `move_files` move files and folders and fix every link to and from them in the same commit.
+- `move_file` and `move_files` move files and folders in one commit, without changing any link.
 - `list_files` lists a folder, or with `recurse` everything under it, binary files included.
 - `search` and `count` find lines by the phrases they contain; `find_files` and `count_files` find files by the values
   of their `field: value` lines; `find_by_name` and `count_by_name` find files by their paths with a glob pattern, in
@@ -124,11 +124,8 @@ them. The Worker lists the repositories and asks the `RepositoryCache` of each o
 Durable Object makes its own requests to GitHub and the Worker stays within the 50 requests per invocation of the
 Workers Free plan. `find_by_name` shows at most 200 paths, with a `TRUNCATED:` line and the totals when there are more.
 
-`move_file` and `move_files` (`src/links.ts`) rewrite Markdown links, reference definitions, HTML `src` and `href`, and
-wiki links, and check before committing that every affected link still reaches the same target. Wiki links are resolved
-relative to the root of the Obsidian vault, the nearest folder above the note that holds a `.obsidian` folder, or the
-root of the repository when no `.obsidian` folder exists; notes outside every vault have no wiki links, and moves into
-or out of a vault are refused.
+`move_file` and `move_files` (`src/moves.ts`) move files and folders in one commit, as if all moved at the same
+moment, and change nothing else: a moved file keeps its blob, so links to and from it stay as they were.
 
 ## Design decisions
 

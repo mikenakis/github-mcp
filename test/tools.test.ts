@@ -10,21 +10,15 @@ function json( body: unknown ): Response {
 }
 
 describe( "moveAndCommit", () => {
-	test( "swaps two notes and fixes the links in one commit, with one entry per path", async () => {
+	test( "swaps two files in one commit, with one entry per path and no link changed", async () => {
 		const bodies: unknown[] = [];
 		const responses = [
 			json( { object: { sha: "c1" } } ),
 			json( { sha: "t1", truncated: false, tree: [
 				{ path: "a.md", mode: "100644", type: "blob", sha: "sa", size: 9 },
-				{ path: "b.md", mode: "100644", type: "blob", sha: "sb", size: 9 },
-				{ path: "c.md", mode: "100755", type: "blob", sha: "sc", size: 19 },
-				{ path: "pic.png", mode: "100644", type: "blob", sha: "sp", size: 100 }
+				{ path: "b.md", mode: "100755", type: "blob", sha: "sb", size: 9 },
+				{ path: "c.md", mode: "100644", type: "blob", sha: "sc", size: 19 }
 			] } ),
-			json( { data: { repository: {
-				b0: { text: "[b](b.md)", isBinary: false, isTruncated: false },
-				b1: { text: "[a](a.md)", isBinary: false, isTruncated: false },
-				b2: { text: "[a](a.md) [b](b.md)", isBinary: false, isTruncated: false }
-			} } } ),
 			json( { sha: "t2" } ),
 			json( { sha: "c2" } ),
 			json( {} )
@@ -36,14 +30,13 @@ describe( "moveAndCommit", () => {
 		const repository = new GitHubRepository( "token", "owner", "repository", "master", fetcher );
 		const result = await moveAndCommit( repository, [ { from: "a.md", to: "b.md" }, { from: "b.md", to: "a.md" } ], { message: "Swap", author: { name: "A", email: "a@x" } } );
 		expect( result.isError ).toBeUndefined();
-		const tree = ( bodies[3] as { tree: unknown[] } ).tree;
+		const tree = ( bodies[2] as { tree: unknown[] } ).tree;
 		expect( tree ).toEqual( expect.arrayContaining( [
-			{ path: "b.md", mode: "100644", type: "blob", content: "[b](a.md)" },
-			{ path: "a.md", mode: "100644", type: "blob", content: "[a](b.md)" },
-			{ path: "c.md", mode: "100755", type: "blob", content: "[a](b.md) [b](a.md)" }
+			{ path: "b.md", mode: "100644", type: "blob", sha: "sa" },
+			{ path: "a.md", mode: "100755", type: "blob", sha: "sb" }
 		] ) );
-		expect( tree ).toHaveLength( 3 );
-		expect( result.content[0]?.text ).toContain( "Moved 2 files in one commit, and changed 4 links in 3 notes." );
+		expect( tree ).toHaveLength( 2 );
+		expect( result.content[0]?.text ).toContain( "Moved 2 files in one commit; links to them were not changed." );
 	} );
 } );
 
