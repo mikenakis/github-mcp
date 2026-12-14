@@ -6,6 +6,7 @@ import { fieldQueryProblem, fieldTests, type FieldQuery } from "./field-search.t
 import { listing, maximumOperationCount, maximumReadBytes, maximumWriteBytes, readFiles, readFolder, writeFiles, type FileOperation } from "./files.ts";
 import { createRepository, GitHubRepository, listRepositories, maximumCommitCount, type CommitDescription, type Fetcher, type TreeChange } from "./github.ts";
 import { commitDetail, commitListing } from "./history.ts";
+import { moveThroughWorkflow, moveWaitMilliseconds, moveWorkflowFile, type MoveRunWaiters } from "./move-workflow.ts";
 import { plannedRelocations, type Move } from "./moves.ts";
 import { countByNameResult, findByNameResult, globRegex, isGlob } from "./name-search.ts";
 import { localQueryService, type NewBlob, type QueryRequest, type QueryService } from "./queries.ts";
@@ -121,13 +122,23 @@ const listingPreamble = "Call the tool `multitool` with `action` set to one of t
 	"conditions. " +
 	"find_by_name finds files by their paths with a glob pattern, binary files such as images and icons included, in " +
 	"one repository or in many at once; count_by_name counts them. " +
-	"move_file and move_files move files or folders in one commit, without changing any link; " +
+	"move_file and move_files move files or folders in one commit, without changing any link, except in a repository " +
+	`with the workflow .github/workflows/${moveWorkflowFile}, which makes the moves itself, e.g. to fix the links too; ` +
 	"to reorganize, prefer one move_files call over many move_file calls. " +
 	"list_commits and show_commit show what changed when, and by whom. list_repositories lists the repositories. " +
 	"list_workflow_runs and show_workflow_run show the GitHub Actions runs of a repository, and why a run failed.";
 
+/**
+ * [Claude] Is the waiters of an installation that cannot wait for runs of the move workflow, which fail every move in a
+ * repository that has the workflow.
+ */
+const noMoveRunWaiters: MoveRunWaiters = {
+	wait: async () => { throw new ToolFailure( "This server cannot wait for workflow runs." ); },
+	nudgeUrlTemplate: () => { throw new ToolFailure( "This server cannot wait for workflow runs." ); }
+};
+
 export function createActions( token: string, fetcher: Fetcher, clientName: string | undefined, settings: Settings,
-	queries: QueryService = localQueryService( token, fetcher ) ): Action[] {
+	queries: QueryService = localQueryService( token, fetcher ), waiters: MoveRunWaiters = noMoveRunWaiters ): Action[] {
 	// [Claude] Keep each opened repository for as long as the actions live, so that its default branch is looked up
 	// once per repository instead of once per call.
 	const repositories = new Map<string, Promise<GitHubRepository>>();
@@ -142,7 +153,22 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 		return repository;
 	}
 
-	const moveRules = "Links to and from the moved files are not changed. It fails if a destination already exists.";
+	const moveRules = "Links to and from the moved files are not changed, except in a repository with the workflow " +
+		`.github/workflows/${moveWorkflowFile}: there the workflow makes the moves and the commit, e.g. fixing the links too, ` +
+		`and the action waits for it for up to ${moveWaitMilliseconds / 1000} seconds. It fails if a destination already exists.`;
+	/**
+	 * [Claude] Makes the moves through the move workflow of the repository when it has one, else as a plain move.
+	 * [Claude] The moves are checked against the files first, so that a mistake fails at once instead of in a run.
+	 */
+	async function move( repository: string, moves: Move[], message: string ): Promise<ToolResult> {
+		const opened = await open( repository );
+		const commit = commitFromMessage( message, clientName, settings.domain );
+		if( !await opened.hasWorkflow( moveWorkflowFile ) )
+			return await moveAndCommit( opened, moves, commit );
+		plannedRelocations( ( await opened.snapshot() ).files.map( file => file.path ), moves );
+		const result = await moveThroughWorkflow( opened, repository, moves, commit, waiters );
+		return result.isError ? { content: [ { type: "text", text: result.text } ], isError: true } : success( result.text );
+	}
 	const phrasesField = z.union( [ z.string().min( 1 ), z.array( z.string().min( 1 ) ).min( 1 ) ] );
 	const folderField = z.string().optional().describe( "A folder, relative to the root of the repository, to search only " +
 		"the files under it; omit to search the whole repository." );
@@ -474,7 +500,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			z.object( { repository: repositoryField, from_path: fromField, to_path: toField, message: messageField } ),
 			async ( { repository, from_path, to_path, message } ) => {
 				const moves = [ { from: repositoryPathFromUserPath( from_path ), to: repositoryPathFromUserPath( to_path ) } ];
-				return await moveAndCommit( await open( repository ), moves, commitFromMessage( message, clientName, settings.domain ) );
+				return await move( repository, moves, message );
 			} ),
 
 		action( "move_files", "Renames or moves several files or folders in one commit, as if all moved at the same moment, so " +
@@ -487,7 +513,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			} ),
 			async ( { repository, moves, message } ) => {
 				const checked = moves.map( move => ( { from: repositoryPathFromUserPath( move.from_path ), to: repositoryPathFromUserPath( move.to_path ) } ) );
-				return await moveAndCommit( await open( repository ), checked, commitFromMessage( message, clientName, settings.domain ) );
+				return await move( repository, checked, message );
 			} ),
 
 		action( "list_repositories", "Lists the repositories that the token of the server reaches, each with its name as " +
@@ -614,9 +640,9 @@ const toolDescription = "Works with GitHub repositories: reads, searches and edi
 	"then call it with action set to the name of an action and parameters set to the parameters of that action.";
 
 export function createServer( token: string, fetcher: Fetcher, clientName: string | undefined, settings: Settings,
-	queries: QueryService ): McpServer {
+	queries: QueryService, waiters: MoveRunWaiters ): McpServer {
 	const server = new McpServer( { name: "github-mcp", version: "1.0.0" }, { instructions: serverInstructions } );
-	const actions = createActions( token, fetcher, clientName, settings, queries );
+	const actions = createActions( token, fetcher, clientName, settings, queries, waiters );
 	server.registerTool( toolName, {
 		description: toolDescription,
 		inputSchema: z.object( {

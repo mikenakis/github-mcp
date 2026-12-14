@@ -2,9 +2,12 @@ import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { createMcpHandler } from "agents/mcp/server";
 import { authorizationHandler } from "./authorization.ts";
 import { publicOrigin, settingsFromEnvironment, type Environment, type GrantProperties } from "./environment.ts";
+import { durableMoveRunWaiters, nudge } from "./move-run-waiter.ts";
+import { parseNudgePath } from "./move-workflow.ts";
 import { repositoryKey, type QueryService } from "./queries.ts";
 import { createServer } from "./tools.ts";
 
+export { MoveRunWaiter } from "./move-run-waiter.ts";
 export { RepositoryCache } from "./repository-cache.ts";
 
 const scope = "files";
@@ -35,8 +38,9 @@ const mcpHandler: ExportedHandlerWithFetch<Environment> = {
 		const properties = ( context as ExecutionContext & { props: GrantProperties } ).props;
 		const fetcher = ( input: string, init?: RequestInit ) => fetch( input, init );
 		const queries = durableQueryService( environment );
+		const waiters = durableMoveRunWaiters( environment, publicOrigin( environment ) );
 		const handler = createMcpHandler( () => createServer( environment.GITHUB_TOKEN, fetcher, properties.clientName,
-			settingsFromEnvironment( environment ), queries ), {
+			settingsFromEnvironment( environment ), queries, waiters ), {
 			route: "/mcp",
 			allowedHostnames: [ environment.DOMAIN ]
 		} );
@@ -73,7 +77,14 @@ function oauthProvider( origin: string ): OAuthProvider<Environment> {
 let provider: OAuthProvider<Environment> | undefined;
 
 export default {
-	fetch( request, environment, context ) {
+	async fetch( request, environment, context ) {
+		// [Claude] Serve the nudges of the move workflow without a sign-in, because a nudge only makes the server look at
+		// a run that a call of the server is waiting for.
+		const nudged = request.method === "POST" ? parseNudgePath( new URL( request.url ).pathname ) : undefined;
+		if( nudged !== undefined ) {
+			await nudge( environment, nudged.repository, nudged.runId );
+			return new Response( null, { status: 204 } );
+		}
 		provider ??= oauthProvider( publicOrigin( environment ) );
 		return provider.fetch( request, environment, context );
 	}

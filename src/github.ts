@@ -344,6 +344,12 @@ function workflowRunFromGitHubRun( run: GitHubWorkflowRun ): WorkflowRun {
 	};
 }
 
+/** [Claude] A workflow run that `dispatchWorkflow` started: its id and its page on GitHub. */
+export interface StartedRun {
+	id: number;
+	url: string;
+}
+
 /** [Claude] The name and email address of a person or app, as a commit names its author. */
 export type Signature = { name: string; email: string };
 
@@ -569,6 +575,42 @@ export class GitHubRepository {
 			throw new ToolFailure( `The repository "${this.#owner}/${this.#name}" has no workflow run ${id}.` );
 		await this.#requireSuccess( response, `read the workflow run ${id}` );
 		return workflowRunFromGitHubRun( await response.json() as GitHubWorkflowRun );
+	}
+
+	/**
+	 * [Claude] Returns whether the repository has a workflow with the file name, under `.github/workflows`.
+	 */
+	async hasWorkflow( fileName: string ): Promise<boolean> {
+		const response = await this.#request( "GET", `/actions/workflows/${encodeURIComponent( fileName )}` );
+		if( response.status === 404 )
+			return false;
+		await this.#requireSuccess( response, `look for the workflow "${fileName}"` );
+		return true;
+	}
+
+	/**
+	 * [Claude] Starts the workflow on the branch with the inputs, and returns the run that it started.
+	 * GitHub answers 403 when the token lacks the Actions (read and write) permission, so the failure names that
+	 * permission.
+	 */
+	async dispatchWorkflow( fileName: string, inputs: Record<string, string> ): Promise<StartedRun> {
+		const response = await this.#request( "POST", `/actions/workflows/${encodeURIComponent( fileName )}/dispatches`,
+			{ ref: this.#branch, inputs, return_run_details: true } );
+		if( response.status === 403 )
+			throw new ToolFailure( `GitHub refused to start the workflow "${fileName}": the token of this server lacks the ` +
+				"Actions (read and write) permission." );
+		await this.#requireSuccess( response, `start the workflow "${fileName}"` );
+		const body = await response.json() as { workflow_run_id: number; html_url: string };
+		return { id: body.workflow_run_id, url: body.html_url };
+	}
+
+	/**
+	 * [Claude] Returns the latest commit of the branch, with its files.
+	 */
+	async readBranchHead(): Promise<Commit> {
+		const body = await this.#json<GitHubCommit>( "GET", `/commits/${encodeURIComponent( this.#branch )}`, undefined,
+			"read the latest commit" );
+		return commitFromGitHubCommit( body );
 	}
 
 	/**

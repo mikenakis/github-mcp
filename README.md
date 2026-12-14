@@ -21,7 +21,8 @@ action `list_actions` describes all the others:
 - `read_file`, `read_files` and `read_folder` read files, many in one call, at most 80,000 bytes, about what claude.ai
   and Claude Code accept as one tool result.
 - `write_files` applies a list of operations (create, write, replace, insert, delete) in one commit, all or nothing.
-- `move_file` and `move_files` move files and folders in one commit, without changing any link.
+- `move_file` and `move_files` move files and folders in one commit, without changing any link; a repository can bring
+  its own move workflow, which then makes the moves, e.g. to fix the links too (see "Move workflows" below).
 - `list_files` lists a folder, or with `recurse` everything under it, binary files included.
 - `search` and `count` find lines by the phrases they contain; `find_files` and `count_files` find files by the values
   of their `field: value` lines; `find_by_name` and `count_by_name` find files by their paths with a glob pattern, in
@@ -58,7 +59,7 @@ plan that allows custom connectors. The Workers Free plan is enough.
    | --- | --- | --- |
    | Contents | Read and write | Every action on files and commits. |
    | Metadata | Read | Always; GitHub adds it by itself. |
-   | Actions | Read | `list_workflow_runs` and `show_workflow_run`. |
+   | Actions | Read and write | `list_workflow_runs` and `show_workflow_run` (read), and starting move workflows (write). Read is enough when no repository has a move workflow. |
    | Administration | Read and write | Only `create_repository`, and only with access to all repositories. It also lets the token delete repositories and change their settings, although the server offers no action that does; leave it out unless you need `create_repository`. |
 
 7. Store the secrets in the Worker; each command asks for the value:
@@ -74,6 +75,29 @@ plan that allows custom connectors. The Workers Free plan is enough.
    `multitool` to "always allow".
 
 `https://<domain>/` answers with a line saying what the server is.
+
+## Move workflows
+
+A plain move keeps every file as it was, so links to and from the moved files break. A repository that needs more,
+such as an Obsidian vault whose links must follow the moved notes, can bring its own move workflow:
+`.github/workflows/github-mcp-move.yml`. When it has one, `move_file` and `move_files` check the moves against the
+files, then start the workflow on the default branch and wait for it for up to 210 seconds, instead of moving
+anything themselves. The workflow gets these inputs, all strings:
+
+| Input | What it is |
+| --- | --- |
+| `moves` | The moves, as a JSON list of objects with the fields `from` and `to`, paths relative to the repository. |
+| `message` | The commit message, with its `Co-Authored-By:` line. |
+| `author_name`, `author_email` | The author of the commit: the app, as with the other commits of the server. |
+| `nudge_url` | The address that the workflow must call with `POST` when it is done, after replacing `{run}` with the id of the run (`$GITHUB_RUN_ID`). |
+
+The workflow makes the moves and the commit and pushes it. It must have a job named `nudge`, which runs last, whatever
+the outcome of the other jobs (`needs` on them and `if: always()`), and calls the nudge address. The server does not
+poll: each nudge makes it look at the run once, and once every job but `nudge` has completed, the action reports the
+outcome, with the end of the log of the failed step if a job failed. The nudge address needs no sign-in, because a
+nudge only makes the server look at a run that a call is waiting for. The workflow of the Obsidian vault of the owner,
+which moves with [vault-links](https://github.com/mikenakis/digital-garden-tooling/tree/master/vault-links), is an
+example.
 
 ## Settings
 
@@ -125,7 +149,9 @@ Durable Object makes its own requests to GitHub and the Worker stays within the 
 Workers Free plan. `find_by_name` shows at most 200 paths, with a `TRUNCATED:` line and the totals when there are more.
 
 `move_file` and `move_files` (`src/moves.ts`) move files and folders in one commit, as if all moved at the same
-moment, and change nothing else: a moved file keeps its blob, so links to and from it stay as they were.
+moment, and change nothing else: a moved file keeps its blob, so links to and from it stay as they were. In a
+repository with a move workflow (`src/move-workflow.ts`), the call waits in a Durable Object, `MoveRunWaiter`
+(`src/move-run-waiter.ts`), one per run, which a nudge wakes; it makes no request to GitHub while it waits.
 
 ## Design decisions
 

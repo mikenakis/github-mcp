@@ -26,12 +26,17 @@
 	// [Claude] Each repository gets one RepositoryCache, which keeps copies of its blobs in SQLite storage, the only
 	// storage that Durable Objects may use on the Workers Free plan.
 	"durable_objects": {
-		"bindings": [ { "name": "REPOSITORY_CACHE", "class_name": "RepositoryCache" } ]
+		"bindings": [
+			{ "name": "REPOSITORY_CACHE", "class_name": "RepositoryCache" },
+			// [Claude] Each run of the move workflow of a repository gets one MoveRunWaiter, which keeps nothing in storage.
+			{ "name": "MOVE_RUN_WAITER", "class_name": "MoveRunWaiter" }
+		]
 	},
 	// [Claude] The Durable Object classes are declared in `exports` rather than in `migrations`, because Cloudflare
 	// reconciles `exports` against the deployed Worker on each deploy and so needs no list of the steps applied before.
 	"exports": {
-		"RepositoryCache": { "type": "durable-object", "storage": "sqlite" }
+		"RepositoryCache": { "type": "durable-object", "storage": "sqlite" },
+		"MoveRunWaiter": { "type": "durable-object", "storage": "sqlite" }
 	},
 	"vars": {
 		"DOMAIN": "github-mcp.example.com",
