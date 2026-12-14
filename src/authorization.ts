@@ -1,10 +1,11 @@
 import { AuthorizationError, authorizationErrorRedirect, type AuthRequest, type ConsentDescription } from "@cloudflare/workers-oauth-provider";
 import { publicOrigin, type Environment, type GrantProperties } from "./environment.ts";
 import { assert } from "./failure.ts";
+import { favicon, landingPage } from "./landing-page.ts";
 
 /**
- * [Claude] Handles everything that is not an MCP request: the consent page, the sign-in through GitHub, and its
- * callback. The OAuth provider itself serves discovery, client registration and the token endpoint.
+ * [Claude] Handles everything that is not an MCP request: the landing page and its favicon, the consent page, the
+ * sign-in through GitHub, and its callback. The OAuth provider itself serves discovery, client registration and the token endpoint.
  */
 export const authorizationHandler: ExportedHandler<Environment> = {
 	async fetch( request, environment ) {
@@ -17,8 +18,9 @@ export const authorizationHandler: ExportedHandler<Environment> = {
 			if( url.pathname === "/callback" && request.method === "GET" )
 				return await handleGitHubCallback( request, environment );
 			if( url.pathname === "/" )
-				return new Response( "GitHub MCP: an MCP server that reads, searches and edits the files of the GitHub " +
-					"repositories that its token reaches. Its MCP endpoint is /mcp.\n", { headers: { "Content-Type": "text/plain; charset=utf-8" } } );
+				return landingPage();
+			if( url.pathname === "/favicon.svg" )
+				return favicon();
 			return new Response( "Not found\n", { status: 404 } );
 		} catch( error ) {
 			if( error instanceof AuthorizationError ) {
