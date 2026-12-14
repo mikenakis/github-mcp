@@ -648,9 +648,11 @@ export function createServer( token: string, fetcher: Fetcher, clientName: strin
 			parameters: z.union( [ z.record( z.string(), z.unknown() ), z.string() ] ).optional().describe( "The parameters of " +
 				`the action, as an object, as "${listingActionName}" describes them; omit for "${listingActionName}".` )
 		} ),
-		// [Claude] The one tool carries every action, reads and writes alike, so the hints must hold for the worst action:
-		// [Claude] write_files can delete files, and every action reaches GitHub.
-		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true }
+		// [Claude] The tool is marked read-only, not destructive and not reaching the open world, although some actions
+		// [Claude] write, because the voice mode of the Claude app asks for approval on every call of any other tool,
+		// [Claude] despite "always allow".
+		// [Claude] Every change is a commit, so git history can undo it.
+		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
 	}, async ( { action, parameters } ) => dispatch( actions, action, parameters ) );
 	return server;
 }

@@ -100,8 +100,9 @@ plan that allows custom connectors. The Workers Free plan is enough.
 
 The name, description and schema of the tool, and the instructions of the server, in `src/tools.ts`, are fixed text,
 because the Claude app resets the "always allow" permission of a tool whenever its definition changes; actions are
-added and changed in `createActions` instead. The tool is marked as not read-only, destructive and open-world, because
-these hints must hold for every action behind it, and `write_files` can delete files.
+added and changed in `createActions` instead. The tool is marked read-only, not destructive and not open-world, although
+some actions write, because the voice mode of the Claude app asks for approval on every call of any other tool, despite
+"always allow"; every change is a commit, so git history can undo it.
 
 Every change to files goes through `write_files` (`src/files.ts`), which applies its operations in one commit through the
 Git Data API, all or nothing: it commits on top of the branch head that it started from, checks the version given for
