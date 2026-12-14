@@ -647,7 +647,10 @@ export function createServer( token: string, fetcher: Fetcher, clientName: strin
 			action: z.string().min( 1 ).describe( `The name of the action, e.g. "${listingActionName}" or "read_file".` ),
 			parameters: z.union( [ z.record( z.string(), z.unknown() ), z.string() ] ).optional().describe( "The parameters of " +
 				`the action, as an object, as "${listingActionName}" describes them; omit for "${listingActionName}".` )
-		} )
+		} ),
+		// [Claude] The one tool carries every action, reads and writes alike, so the hints must hold for the worst action:
+		// [Claude] write_files can delete files, and every action reaches GitHub.
+		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true }
 	}, async ( { action, parameters } ) => dispatch( actions, action, parameters ) );
 	return server;
 }
