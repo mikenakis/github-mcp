@@ -654,7 +654,7 @@ export function createServer( token: string, fetcher: Fetcher, clientName: strin
 		// [Claude] write, because the voice mode of the Claude app asks for approval on every call of any other tool,
 		// [Claude] despite "always allow".
 		// [Claude] Every change is a commit, so git history can undo it.
-		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+		annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
 	}, async ( { action, parameters } ) => dispatch( actions, action, parameters ) );
 	return server;
 }
