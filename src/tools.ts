@@ -1,5 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod";
+import { batchActionName, maximumBatchCallCount, noBackgroundBatches, runCalls, withNotices, type BackgroundBatches,
+	type CheckedCall } from "./batch.ts";
 import type { Settings } from "./environment.ts";
 import { ToolFailure } from "./failure.ts";
 import { fieldQueryProblem, fieldTests, type FieldQuery } from "./field-search.ts";
@@ -11,34 +13,12 @@ import { plannedRelocations, type Move } from "./moves.ts";
 import { countByNameResult, findByNameResult, globRegex, isGlob } from "./name-search.ts";
 import { localQueryService, type NewBlob, type QueryRequest, type QueryService } from "./queries.ts";
 import { maximumMatchCount } from "./search.ts";
+import { failure, guarded, success, type ToolResult } from "./result.ts";
 import { commitFromMessage, repositoryPathFromUserPath } from "./text.ts";
 import { defaultLogLineCount, defaultRunCount, maximumLogLineCount, maximumLoggedJobCount, maximumRunCount, repositoryListing,
 	runDetail, runListing } from "./workflows.ts";
 
-export interface ToolResult {
-	[key: string]: unknown;
-	content: { type: "text"; text: string }[];
-	isError?: boolean;
-}
-
-function success( text: string ): ToolResult {
-	return { content: [ { type: "text", text } ] };
-}
-
-/**
- * [Claude] Runs a tool body and turns any failure into an error result, so that the client sees what went wrong
- * instead of a protocol error.
- */
-async function guarded( body: () => Promise<ToolResult> ): Promise<ToolResult> {
-	try {
-		return await body();
-	} catch( error ) {
-		if( !( error instanceof ToolFailure ) )
-			console.error( error );
-		const message = error instanceof Error ? error.message : String( error );
-		return { content: [ { type: "text", text: message } ], isError: true };
-	}
-}
+export type { ToolResult } from "./result.ts";
 
 const repositoryField = z.string().min( 1 ).describe( "The GitHub repository, as owner/name, e.g. " +
 	"\"octocat/hello-world\". The action works on its default branch." );
@@ -92,12 +72,22 @@ export interface Action {
 	name: string;
 	description: string;
 	parameters: z.ZodObject;
+	/**
+	 * [Claude] Is true for an action that changes something, which runs only as a call of the action `batch`, so that
+	 * the client always has the choice not to wait for it.
+	 */
+	changes: boolean;
 	run( parameters: unknown ): Promise<ToolResult>;
 }
 
 function action<S extends z.ZodObject>( name: string, description: string, parameters: S,
 	run: ( parameters: z.infer<S> ) => Promise<ToolResult> ): Action {
-	return { name, description, parameters, run: parameters => run( parameters as z.infer<S> ) };
+	return { name, description, parameters, changes: false, run: parameters => run( parameters as z.infer<S> ) };
+}
+
+function changeAction<S extends z.ZodObject>( name: string, description: string, parameters: S,
+	run: ( parameters: z.infer<S> ) => Promise<ToolResult> ): Action {
+	return { ...action( name, description, parameters, run ), changes: true };
 }
 
 export const listingActionName = "list_actions";
@@ -110,7 +100,14 @@ export const listingActionName = "list_actions";
 const listingPreamble = "Call the tool `multitool` with `action` set to one of the action names below and `parameters` " +
 	"set to an object with the parameters of that action, as described by its JSON schema. " +
 	"Every action that works on files takes the repository as owner/name, and works on its default branch. " +
-	"Every change is a commit. write_files makes every change to files, to one file or many, in one commit; prefer its " +
+	"Every change is a commit. " +
+	`The actions that change something (write_files, move_file, move_files, create_repository) run only as calls of ` +
+	`the action ${batchActionName}, which takes a list of calls, even a list of one, and runs them one after another; ` +
+	`with wait false it answers at once, and runs them in the background, including any workflow that they start. ` +
+	"Use wait false whenever the user does not need to hear the outcome; if a call that ran without waiting fails, the " +
+	"answer to the next call of any action begins with a line \"NOTICE:\" that tells of the failure, which must be " +
+	"passed on to the user. The other actions return results, and run on their own, never inside a batch. " +
+	"write_files makes every change to files, to one file or many, in one commit; prefer its " +
 	"operations replace and insert for small edits, and use write only to rewrite a whole file, passing the version " +
 	"that a read returned. Whenever more than one file is involved, use one write_files call for all the changes and one " +
 	"read_files (or read_folder) call for all the reads, instead of one call per file. " +
@@ -138,7 +135,8 @@ const noMoveRunWaiters: MoveRunWaiters = {
 };
 
 export function createActions( token: string, fetcher: Fetcher, clientName: string | undefined, settings: Settings,
-	queries: QueryService = localQueryService( token, fetcher ), waiters: MoveRunWaiters = noMoveRunWaiters ): Action[] {
+	queries: QueryService = localQueryService( token, fetcher ), waiters: MoveRunWaiters = noMoveRunWaiters,
+	background: BackgroundBatches = noBackgroundBatches ): Action[] {
 	// [Claude] Keep each opened repository for as long as the actions live, so that its default branch is looked up
 	// once per repository instead of once per call.
 	const repositories = new Map<string, Promise<GitHubRepository>>();
@@ -297,8 +295,8 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 	const toField = z.string().describe( "Its new path, relative to the root of the repository; for a folder, the new path " +
 		"of the folder itself." );
 
-	return [
-		action( "list_files", "Lists the files and folders directly under a folder of the repository, one per line, each " +
+	const actions = [
+		action( "list_files","Lists the files and folders directly under a folder of the repository, one per line, each " +
 			"folder with a trailing \"/\"; with recurse, every file and folder under it at any depth, binary files included " +
 			"(with an empty path, the whole repository in one call). Use recurse to find files that search cannot, such as " +
 			`images and icons. A listing longer than ${maximumReadBytes} bytes shows only its first entries, after a line ` +
@@ -435,7 +433,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 				return success( commitDetail( commit, optionalRepositoryPath( path ), settings.timeZone ) );
 			} ),
 
-		action( "write_files", "Applies a list of operations to files in one commit, all or nothing, in order: create a " +
+		changeAction( "write_files", "Applies a list of operations to files in one commit, all or nothing, in order: create a " +
 			"file, replace the whole text of a file, replace a passage, insert text, delete a file. Use it for every change " +
 			"to files, with a list of one for a single change; prefer replace and insert for small edits, and write only " +
 			"to rewrite a whole file. Several operations may work on the same file, each on the result of the ones before. " +
@@ -496,14 +494,14 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 					blobs => remember( repository, blobs ) ) );
 			} ),
 
-		action( "move_file", `Renames or moves one file or folder. ${moveRules}`,
+		changeAction( "move_file", `Renames or moves one file or folder. ${moveRules}`,
 			z.object( { repository: repositoryField, from_path: fromField, to_path: toField, message: messageField } ),
 			async ( { repository, from_path, to_path, message } ) => {
 				const moves = [ { from: repositoryPathFromUserPath( from_path ), to: repositoryPathFromUserPath( to_path ) } ];
 				return await move( repository, moves, message );
 			} ),
 
-		action( "move_files", "Renames or moves several files or folders in one commit, as if all moved at the same moment, so " +
+		changeAction( "move_files", "Renames or moves several files or folders in one commit, as if all moved at the same moment, so " +
 			`two files can even swap places. ${moveRules} Use it instead of many move_file calls.`,
 			z.object( {
 				repository: repositoryField,
@@ -563,7 +561,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			} ),
 
 		// [Claude] Offer no action that deletes a repository, because the git history cannot undo that.
-		action( "create_repository", "Creates a new repository in the GitHub account of the token of the server, with a " +
+		changeAction( "create_repository", "Creates a new repository in the GitHub account of the token of the server, with a " +
 			"README as its first commit, so that the other actions can work on it at once. Fails if a repository with that " +
 			"name already exists.",
 			z.object( {
@@ -579,6 +577,90 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 					`default branch "${created.defaultBranch}".` );
 			} )
 	];
+
+	const changeActionNames = actions.filter( found => found.changes ).map( found => found.name ).join( ", " );
+	actions.push( action( batchActionName, "Runs a list of calls of the actions that change something " +
+		`(${changeActionNames}), which run only this way, even a single one. The calls run one after another, in order, ` +
+		"each as it would on its own, so each makes its own commit; the first that fails stops the batch, and the ones " +
+		"after it are not run. Every call is checked against the parameters of its action before any runs. With wait " +
+		"true (the default), the answer gives the result of each call. With wait false, the answer comes at once, and the " +
+		"calls run in the background, including waiting for any workflow that they start; a failure is told in a line " +
+		"\"NOTICE:\" at the start of the answer to the next call of any action. Prefer wait false whenever the user does " +
+		"not need to hear the outcome.",
+		z.object( {
+			calls: z.array( z.object( {
+				action: z.string().min( 1 ).describe( `The name of an action that changes something: ${changeActionNames}.` ),
+				parameters: z.union( [ z.record( z.string(), z.unknown() ), z.string() ] ).describe( "The parameters of " +
+					"that action, as an object." )
+			} ) ).min( 1 ).max( maximumBatchCallCount ).describe( `The calls, in the order in which they run; at most ` +
+				`${maximumBatchCallCount}.` ),
+			wait: z.boolean().optional().describe( "False to answer at once and run the calls in the background; true if " +
+				"omitted." )
+		} ),
+		async ( { calls, wait } ) => {
+			const checked = checkedCalls( actions, calls );
+			if( wait !== false ) {
+				const outcome = await runCalls( checked );
+				return outcome.isError ? failure( outcome.text ) : success( outcome.text );
+			}
+			await background.start( { clientName, calls: checked.map( call => ( { action: call.name, parameters: call.parameters } ) ),
+				acceptedAt: new Date().toISOString() } );
+			return success( `Accepted ${checked.length === 1 ? "the call" : `all ${checked.length} calls`}; ` +
+				`${checked.length === 1 ? "it runs" : "they run one after another"} in the background. If one fails, the ` +
+				"answer to the next call of any action begins with a line \"NOTICE:\" that tells of the failure." );
+		} ) );
+	return actions;
+}
+
+/**
+ * [Claude] Returns the parameters checked against the schema of the action.
+ * Parameters given as a JSON string are accepted too, because models sometimes encode a nested object that way.
+ */
+function checkedParameters( found: Action, parameters: unknown ): unknown {
+	let given = parameters ?? {};
+	if( typeof given === "string" ) {
+		try {
+			given = JSON.parse( given );
+		} catch {
+			throw new ToolFailure( `The parameters of "${found.name}" must be an object, not a string that is not JSON.` );
+		}
+	}
+	const parsed = found.parameters.strict().safeParse( given );
+	if( !parsed.success )
+		throw new ToolFailure( `Wrong parameters for "${found.name}":\n${z.prettifyError( parsed.error )}\n\n` +
+			`Its parameters: ${parametersSchemaText( found.parameters )}` );
+	return parsed.data;
+}
+
+/**
+ * [Claude] Returns the calls of a batch, each checked against the parameters of its action, which must be one that
+ * changes something; if any call is wrong, none runs, and the failure names every wrong call.
+ */
+export function checkedCalls( actions: readonly Action[], calls: readonly { action: string; parameters: unknown }[] ): CheckedCall[] {
+	const problems: string[] = [];
+	const checked: CheckedCall[] = [];
+	calls.forEach( ( call, index ) => {
+		const name = call.action.trim();
+		const found = actions.find( candidate => candidate.name === name );
+		const label = `Call ${index + 1} (${name})`;
+		if( found === undefined || !found.changes ) {
+			problems.push( `${label}: ${found === undefined ? "there is no such action" : "this action changes nothing, so it " +
+				"runs on its own, not inside a batch"}. The actions that a batch runs are: ` +
+				`${actions.filter( candidate => candidate.changes ).map( candidate => candidate.name ).join( ", " )}.` );
+			return;
+		}
+		try {
+			const parameters = checkedParameters( found, call.parameters );
+			checked.push( { name, parameters, run: () => found.run( parameters ) } );
+		} catch( error ) {
+			if( !( error instanceof ToolFailure ) )
+				throw error;
+			problems.push( `${label}: ${error.message}` );
+		}
+	} );
+	if( problems.length > 0 )
+		throw new ToolFailure( `Nothing was run:\n${problems.map( problem => `- ${problem}` ).join( "\n" )}` );
+	return checked;
 }
 
 function parametersSchemaText( parameters: z.ZodObject ): string {
@@ -587,18 +669,18 @@ function parametersSchemaText( parameters: z.ZodObject ): string {
 }
 
 export function actionListing( actions: Action[] ): string {
-	const sections = actions.map( action => `## ${action.name}\n\n${action.description}\n\nParameters: ` +
-		parametersSchemaText( action.parameters ) );
+	const sections = actions.map( action => `## ${action.name}${action.changes ? ` (only as a call of ${batchActionName})` : ""}` +
+		`\n\n${action.description}\n\nParameters: ${parametersSchemaText( action.parameters )}` );
 	return [ listingPreamble, ...sections ].join( "\n\n" );
 }
 
 /**
  * [Claude] Runs the action that a call of the tool `multitool` names, after checking its parameters against the schema
- * of the action.
- * Parameters given as a JSON string are accepted too, because models sometimes encode a nested object that way.
+ * of the action, and puts before its result the failures of the batches that ran without waiting.
  */
-export async function dispatch( actions: Action[], name: string, parameters: unknown ): Promise<ToolResult> {
-	return guarded( async () => {
+export async function dispatch( actions: Action[], name: string, parameters: unknown,
+	background: BackgroundBatches = noBackgroundBatches ): Promise<ToolResult> {
+	const result = await guarded( async () => {
 		const trimmedName = name.trim();
 		if( trimmedName === listingActionName )
 			return success( actionListing( actions ) );
@@ -606,20 +688,21 @@ export async function dispatch( actions: Action[], name: string, parameters: unk
 		if( found === undefined )
 			throw new ToolFailure( `There is no action "${trimmedName}". The actions are: ${listingActionName}, ` +
 				`${actions.map( action => action.name ).join( ", " )}. Call "${listingActionName}" to see their parameters.` );
-		let given = parameters ?? {};
-		if( typeof given === "string" ) {
-			try {
-				given = JSON.parse( given );
-			} catch {
-				throw new ToolFailure( `The parameters of "${found.name}" must be an object, not a string that is not JSON.` );
-			}
-		}
-		const parsed = found.parameters.strict().safeParse( given );
-		if( !parsed.success )
-			throw new ToolFailure( `Wrong parameters for "${found.name}":\n${z.prettifyError( parsed.error )}\n\n` +
-				`Its parameters: ${parametersSchemaText( found.parameters )}` );
-		return await found.run( parsed.data );
+		if( found.changes )
+			throw new ToolFailure( `"${found.name}" changes something, so it runs only as a call of the action ` +
+				`"${batchActionName}": call "${batchActionName}" with calls [{"action": "${found.name}", "parameters": ` +
+				"{...}}], and wait false unless the outcome is needed. Nothing was run." );
+		return await found.run( checkedParameters( found, parameters ) );
 	} );
+	// [Claude] Report the failures after the call instead of before it, so that a batch that fails while this call runs
+	// is reported now instead of with the next call.
+	let failures: string[] = [];
+	try {
+		failures = await background.takeFailures();
+	} catch( error ) {
+		console.error( error );
+	}
+	return withNotices( result, failures );
 }
 
 /**
@@ -640,9 +723,9 @@ const toolDescription = "Works with GitHub repositories: reads, searches and edi
 	"then call it with action set to the name of an action and parameters set to the parameters of that action.";
 
 export function createServer( token: string, fetcher: Fetcher, clientName: string | undefined, settings: Settings,
-	queries: QueryService, waiters: MoveRunWaiters ): McpServer {
+	queries: QueryService, waiters: MoveRunWaiters, background: BackgroundBatches ): McpServer {
 	const server = new McpServer( { name: "github-mcp", version: "1.0.0" }, { instructions: serverInstructions } );
-	const actions = createActions( token, fetcher, clientName, settings, queries, waiters );
+	const actions = createActions( token, fetcher, clientName, settings, queries, waiters, background );
 	server.registerTool( toolName, {
 		description: toolDescription,
 		inputSchema: z.object( {
@@ -655,6 +738,6 @@ export function createServer( token: string, fetcher: Fetcher, clientName: strin
 		// [Claude] despite "always allow".
 		// [Claude] Every change is a commit, so git history can undo it.
 		annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
-	}, async ( { action, parameters } ) => dispatch( actions, action, parameters ) );
+	}, async ( { action, parameters } ) => dispatch( actions, action, parameters, background ) );
 	return server;
 }

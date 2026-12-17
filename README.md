@@ -30,6 +30,10 @@ action `list_actions` describes all the others:
 - `list_commits` and `show_commit` show the history; `list_workflow_runs` and `show_workflow_run` show GitHub Actions
   runs and the end of the log of a failed step.
 - `list_repositories` lists the repositories that the token reaches; `create_repository` creates one.
+- `batch` runs a list of calls of the actions that change something (`write_files`, `move_file`, `move_files` and
+  `create_repository`), one after another, and stops at the first that fails. Those actions run only this way, even a
+  single one. With `wait` false, it answers at once and runs the calls in the background, including waiting for a move
+  workflow; a failure is told with a line `NOTICE:` at the start of the answer to the next call of any action.
 
 Every action that works on files takes the repository as `owner/name`.
 
@@ -128,7 +132,7 @@ added and changed in `createActions` instead. The tool is marked read-only, not 
 some actions write, because the voice mode of the Claude app asks for approval on every call of any other tool, despite
 "always allow"; every change is a commit, so git history can undo it.
 
-Every change to files goes through `write_files` (`src/files.ts`), which applies its operations in one commit through the
+Every change to files goes through `write_files`, as a call of `batch` (`src/files.ts`), which applies its operations in one commit through the
 Git Data API, all or nothing: it commits on top of the branch head that it started from, checks the version given for
 each file, and if a file or the branch changed in between, it commits nothing and names the files. One call may carry
 at most 1,000,000 bytes of text. `list_files` with `recurse` reads the recursive tree of `branch:folder` (or of the
@@ -152,6 +156,13 @@ Workers Free plan. `find_by_name` shows at most 200 paths, with a `TRUNCATED:` l
 moment, and change nothing else: a moved file keeps its blob, so links to and from it stay as they were. In a
 repository with a move workflow (`src/move-workflow.ts`), the call waits in a Durable Object, `MoveRunWaiter`
 (`src/move-run-waiter.ts`), one per run, which a nudge wakes; it makes no request to GitHub while it waits.
+
+`batch` (`src/batch.ts`) checks every call against the parameters of its action before any runs. A batch with `wait`
+false goes to a Durable Object, `BatchRunner` (`src/batch-runner.ts`), one for the whole server, which stores it and
+runs it in an alarm, because a Worker may keep working for only a short time after it has answered, while an alarm may
+run long enough to wait for a move workflow. The batches run one after another, in the order in which they came, each
+in an alarm of its own; a batch is removed from storage before it runs, so that a retried alarm never runs it twice.
+The failures stay in storage until the next call of any action takes them and puts them before its own result.
 
 ## Design decisions
 

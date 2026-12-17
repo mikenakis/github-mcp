@@ -1,4 +1,5 @@
 import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
+import type { BatchRunner } from "./batch-runner.ts";
 import { dateFormat } from "./history.ts";
 import type { MoveRunWaiter } from "./move-run-waiter.ts";
 import type { RepositoryCache } from "./repository-cache.ts";
@@ -8,6 +9,7 @@ export interface Environment {
 	OAUTH_PROVIDER: OAuthHelpers;
 	REPOSITORY_CACHE: DurableObjectNamespace<RepositoryCache>;
 	MOVE_RUN_WAITER: DurableObjectNamespace<MoveRunWaiter>;
+	BATCH_RUNNER: DurableObjectNamespace<BatchRunner>;
 	DOMAIN: string;
 	ALLOWED_GITHUB_LOGIN: string;
 	TIME_ZONE?: string;

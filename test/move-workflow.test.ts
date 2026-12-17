@@ -6,6 +6,10 @@ import { createActions, dispatch } from "../src/tools.ts";
 
 const settings: Settings = { domain: "example.com", timeZone: "UTC" };
 
+function inBatch( action: string, parameters: unknown ): unknown {
+	return { calls: [ { action, parameters } ] };
+}
+
 function json( body: unknown, status = 200 ): Response {
 	return new Response( JSON.stringify( body ), { status, headers: { "Content-Type": "application/json" } } );
 }
@@ -59,8 +63,8 @@ describe( "moves through the move workflow", () => {
 			[ "PATCH https://api.github.com/repos/owner/vault/git/refs/heads/master", () => json( {} ) ],
 			...baseRoutes
 		], requests );
-		const result = await dispatch( createActions( "token", fetcher, "Claude", settings ), "move_file",
-			{ repository: "owner/vault", from_path: "a.md", to_path: "c.md", message: "Rename" } );
+		const result = await dispatch( createActions( "token", fetcher, "Claude", settings ), "batch", inBatch( "move_file",
+			{ repository: "owner/vault", from_path: "a.md", to_path: "c.md", message: "Rename" } ) );
 		expect( result.isError ).toBeUndefined();
 		expect( result.content[0]?.text ).toContain( "Moved 1 files in one commit" );
 	} );
@@ -80,10 +84,10 @@ describe( "moves through the move workflow", () => {
 			},
 			nudgeUrlTemplate: repository => `https://example.com/nudge/${repository}/{run}`
 		};
-		const result = await dispatch( createActions( "token", fetcher, "Claude", settings, undefined, waiters ), "move_files",
-			{ repository: "owner/vault", moves: [ { from_path: "a.md", to_path: "x/a.md" } ], message: "Move a" } );
+		const result = await dispatch( createActions( "token", fetcher, "Claude", settings, undefined, waiters ), "batch", inBatch( "move_files",
+			{ repository: "owner/vault", moves: [ { from_path: "a.md", to_path: "x/a.md" } ], message: "Move a" } ) );
 		expect( result.isError ).toBeUndefined();
-		expect( result.content[0]?.text ).toBe( "Moved.\nThe run: https://github.com/owner/vault/actions/runs/77" );
+		expect( result.content[0]?.text ).toContain( "Moved.\nThe run: https://github.com/owner/vault/actions/runs/77" );
 		const dispatched = requests.find( request => request.key.includes( "/dispatches" ) )!.body as { ref: string; inputs: Record<string, string>; return_run_details: boolean };
 		expect( dispatched.ref ).toBe( "master" );
 		expect( dispatched.return_run_details ).toBe( true );
@@ -97,8 +101,8 @@ describe( "moves through the move workflow", () => {
 
 	test( "a mistake in the moves fails before any run starts", async () => {
 		const requests: { key: string; body: unknown }[] = [];
-		const result = await dispatch( createActions( "token", routedFetcher( baseRoutes, requests ), "Claude", settings ), "move_file",
-			{ repository: "owner/vault", from_path: "missing.md", to_path: "c.md", message: "Rename" } );
+		const result = await dispatch( createActions( "token", routedFetcher( baseRoutes, requests ), "Claude", settings ), "batch", inBatch( "move_file",
+			{ repository: "owner/vault", from_path: "missing.md", to_path: "c.md", message: "Rename" } ) );
 		expect( result.isError ).toBe( true );
 		expect( result.content[0]?.text ).toContain( "There is no file or folder \"missing.md\"" );
 		expect( requests.some( request => request.key.includes( "/dispatches" ) ) ).toBe( false );
@@ -113,8 +117,8 @@ describe( "moves through the move workflow", () => {
 			wait: async (): Promise<MoveRunOutcome> => ( { kind: "timeout" } ),
 			nudgeUrlTemplate: () => "https://example.com/nudge/owner/vault/{run}"
 		};
-		const result = await dispatch( createActions( "token", fetcher, "Claude", settings, undefined, waiters ), "move_file",
-			{ repository: "owner/vault", from_path: "a.md", to_path: "c.md", message: "Rename" } );
+		const result = await dispatch( createActions( "token", fetcher, "Claude", settings, undefined, waiters ), "batch", inBatch( "move_file",
+			{ repository: "owner/vault", from_path: "a.md", to_path: "c.md", message: "Rename" } ) );
 		expect( result.isError ).toBe( true );
 		expect( result.content[0]?.text ).toContain( "did not finish within 210 seconds" );
 		expect( result.content[0]?.text ).toContain( "run 78" );

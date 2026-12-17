@@ -1,33 +1,19 @@
 import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { createMcpHandler } from "agents/mcp/server";
 import { authorizationHandler } from "./authorization.ts";
+import { durableBackgroundBatches } from "./batch-runner.ts";
 import { publicOrigin, settingsFromEnvironment, type Environment, type GrantProperties } from "./environment.ts";
 import { durableMoveRunWaiters, nudge } from "./move-run-waiter.ts";
 import { parseNudgePath } from "./move-workflow.ts";
-import { repositoryKey, type QueryService } from "./queries.ts";
+import { durableQueryService } from "./repository-cache.ts";
 import { createServer } from "./tools.ts";
 
+export { BatchRunner } from "./batch-runner.ts";
 export { MoveRunWaiter } from "./move-run-waiter.ts";
 export { RepositoryCache } from "./repository-cache.ts";
 
 const scope = "files";
 const ninetyDaysInSeconds = 90 * 24 * 60 * 60;
-
-/**
- * [Claude] Returns a query service that runs each query in the Durable Object of its repository, where the blobs of
- * the repository are cached, and that has its own CPU limit, apart from the one of this invocation.
- * The name search over many repositories calls one Durable Object per repository, each of which makes its own
- * requests to GitHub, so that this invocation stays within the 50 requests that the Workers Free plan allows it.
- */
-function durableQueryService( environment: Environment ): QueryService {
-	const cacheOf = ( repository: string ) =>
-		environment.REPOSITORY_CACHE.get( environment.REPOSITORY_CACHE.idFromName( repositoryKey( repository ) ) );
-	return {
-		run: ( repository, request ) => cacheOf( repository ).run( repository, request ),
-		remember: ( repository, blobs ) => cacheOf( repository ).remember( repository, [ ...blobs ] ),
-		matchPaths: ( repository, pattern ) => cacheOf( repository ).matchPaths( repository, pattern )
-	};
-}
 
 /**
  * [Claude] Serves the MCP endpoint; the OAuth provider calls it only for requests with a valid access token, and puts
@@ -39,8 +25,9 @@ const mcpHandler: ExportedHandlerWithFetch<Environment> = {
 		const fetcher = ( input: string, init?: RequestInit ) => fetch( input, init );
 		const queries = durableQueryService( environment );
 		const waiters = durableMoveRunWaiters( environment, publicOrigin( environment ) );
+		const background = durableBackgroundBatches( environment );
 		const handler = createMcpHandler( () => createServer( environment.GITHUB_TOKEN, fetcher, properties.clientName,
-			settingsFromEnvironment( environment ), queries, waiters ), {
+			settingsFromEnvironment( environment ), queries, waiters, background ), {
 			route: "/mcp",
 			allowedHostnames: [ environment.DOMAIN ]
 		} );

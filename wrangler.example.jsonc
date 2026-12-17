@@ -29,14 +29,18 @@
 		"bindings": [
 			{ "name": "REPOSITORY_CACHE", "class_name": "RepositoryCache" },
 			// [Claude] Each run of the move workflow of a repository gets one MoveRunWaiter, which keeps nothing in storage.
-			{ "name": "MOVE_RUN_WAITER", "class_name": "MoveRunWaiter" }
+			{ "name": "MOVE_RUN_WAITER", "class_name": "MoveRunWaiter" },
+			// [Claude] The whole server has one BatchRunner, which keeps the batches that were started without waiting, and
+			// their failures, in storage.
+			{ "name": "BATCH_RUNNER", "class_name": "BatchRunner" }
 		]
 	},
 	// [Claude] The Durable Object classes are declared in `exports` rather than in `migrations`, because Cloudflare
 	// reconciles `exports` against the deployed Worker on each deploy and so needs no list of the steps applied before.
 	"exports": {
 		"RepositoryCache": { "type": "durable-object", "storage": "sqlite" },
-		"MoveRunWaiter": { "type": "durable-object", "storage": "sqlite" }
+		"MoveRunWaiter": { "type": "durable-object", "storage": "sqlite" },
+		"BatchRunner": { "type": "durable-object", "storage": "sqlite" }
 	},
 	"vars": {
 		"DOMAIN": "github-mcp.example.com",
