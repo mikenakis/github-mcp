@@ -8,7 +8,7 @@ import { fieldQueryProblem, fieldTests, type FieldQuery } from "./field-search.t
 import { listing, maximumOperationCount, maximumReadBytes, maximumWriteBytes, readFiles, readFolder, writeFiles, type FileOperation } from "./files.ts";
 import { createRepository, GitHubRepository, listRepositories, maximumCommitCount, type CommitDescription, type Fetcher, type TreeChange } from "./github.ts";
 import { commitDetail, commitListing } from "./history.ts";
-import { moveThroughWorkflow, moveWaitMilliseconds, moveWorkflowFile, type MoveRunWaiters } from "./move-workflow.ts";
+import { moveThroughWorkflow, moveWorkflowFile, type MoveRunWaiters } from "./move-workflow.ts";
 import { plannedRelocations, type Move } from "./moves.ts";
 import { countByNameResult, findByNameResult, globRegex, isGlob } from "./name-search.ts";
 import { localQueryService, type NewBlob, type QueryRequest, type QueryService } from "./queries.ts";
@@ -103,7 +103,7 @@ const listingPreamble = "Call the tool `multitool` with `action` set to one of t
 	"Every change is a commit. " +
 	`The actions that change something (write_files, move_file, move_files, create_repository) run only as calls of ` +
 	`the action ${batchActionName}, which takes a list of calls, even a list of one, and runs them one after another; ` +
-	`with wait false it answers at once, and runs them in the background, including any workflow that they start. ` +
+	"with wait false it answers at once, and runs them in the background. " +
 	"Use wait false whenever the user does not need to hear the outcome; if a call that ran without waiting fails, the " +
 	"answer to the next call of any action begins with a line \"NOTICE:\" that tells of the failure, which must be " +
 	"passed on to the user. The other actions return results, and run on their own, never inside a batch. " +
@@ -121,17 +121,19 @@ const listingPreamble = "Call the tool `multitool` with `action` set to one of t
 	"one repository or in many at once; count_by_name counts them. " +
 	"move_file and move_files move files or folders in one commit, without changing any link, except in a repository " +
 	`with the workflow .github/workflows/${moveWorkflowFile}, which makes the moves itself, e.g. to fix the links too; ` +
-	"to reorganize, prefer one move_files call over many move_file calls. " +
+	"there they only start the workflow and never wait for it, so the files reach their new paths only once it has " +
+	"run, and a failure of the workflow is told with a line \"NOTICE:\" too. To reorganize, prefer one move_files " +
+	"call over many move_file calls. " +
 	"list_commits and show_commit show what changed when, and by whom. list_repositories lists the repositories. " +
 	"list_workflow_runs and show_workflow_run show the GitHub Actions runs of a repository, and why a run failed.";
 
 /**
- * [Claude] Is the waiters of an installation that cannot wait for runs of the move workflow, which fail every move in a
+ * [Claude] Is the watchers of an installation that cannot watch runs of the move workflow, which fail every move in a
  * repository that has the workflow.
  */
 const noMoveRunWaiters: MoveRunWaiters = {
-	wait: async () => { throw new ToolFailure( "This server cannot wait for workflow runs." ); },
-	nudgeUrlTemplate: () => { throw new ToolFailure( "This server cannot wait for workflow runs." ); }
+	watch: async () => { throw new ToolFailure( "This server cannot watch workflow runs." ); },
+	nudgeUrlTemplate: () => { throw new ToolFailure( "This server cannot watch workflow runs." ); }
 };
 
 export function createActions( token: string, fetcher: Fetcher, clientName: string | undefined, settings: Settings,
@@ -152,8 +154,10 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 	}
 
 	const moveRules = "Links to and from the moved files are not changed, except in a repository with the workflow " +
-		`.github/workflows/${moveWorkflowFile}: there the workflow makes the moves and the commit, e.g. fixing the links too, ` +
-		`and the action waits for it for up to ${moveWaitMilliseconds / 1000} seconds. It fails if a destination already exists.`;
+		`.github/workflows/${moveWorkflowFile}: there the action only starts the workflow, which then makes the moves and ` +
+		"the commit, e.g. fixing the links too. The action never waits for the workflow, so the files reach their new " +
+		"paths only once the workflow has run, and a failure of the workflow is told by a line \"NOTICE:\" at the start " +
+		"of the answer to a later call of any action. It fails if a destination already exists.";
 	/**
 	 * [Claude] Makes the moves through the move workflow of the repository when it has one, else as a plain move.
 	 * [Claude] The moves are checked against the files first, so that a mistake fails at once instead of in a run.
@@ -164,8 +168,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 		if( !await opened.hasWorkflow( moveWorkflowFile ) )
 			return await moveAndCommit( opened, moves, commit );
 		plannedRelocations( ( await opened.snapshot() ).files.map( file => file.path ), moves );
-		const result = await moveThroughWorkflow( opened, repository, moves, commit, waiters );
-		return result.isError ? { content: [ { type: "text", text: result.text } ], isError: true } : success( result.text );
+		return success( await moveThroughWorkflow( opened, repository, moves, commit, clientName, waiters ) );
 	}
 	const phrasesField = z.union( [ z.string().min( 1 ), z.array( z.string().min( 1 ) ).min( 1 ) ] );
 	const folderField = z.string().optional().describe( "A folder, relative to the root of the repository, to search only " +
@@ -584,7 +587,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 		"each as it would on its own, so each makes its own commit; the first that fails stops the batch, and the ones " +
 		"after it are not run. Every call is checked against the parameters of its action before any runs. With wait " +
 		"true (the default), the answer gives the result of each call. With wait false, the answer comes at once, and the " +
-		"calls run in the background, including waiting for any workflow that they start; a failure is told in a line " +
+		"calls run in the background; a failure is told in a line " +
 		"\"NOTICE:\" at the start of the answer to the next call of any action. Prefer wait false whenever the user does " +
 		"not need to hear the outcome.",
 		z.object( {

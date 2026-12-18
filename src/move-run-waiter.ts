@@ -1,76 +1,105 @@
 /*
- * [Claude] Defines the Durable Object that waits for one run of the move workflow.
+ * [Claude] Defines the Durable Object that watches one run of the move workflow in the background.
  */
 import { DurableObject } from "cloudflare:workers";
-import type { Environment } from "./environment.ts";
+import { durableBackgroundBatches } from "./batch-runner.ts";
+import { settingsFromEnvironment, type Environment } from "./environment.ts";
 import { GitHubRepository, type Fetcher } from "./github.ts";
-import { moveRunOutcome, nudgePathTemplate, waiterKey, type MoveRunOutcome, type MoveRunWaiters } from "./move-workflow.ts";
+import { moveRunDeadlineMilliseconds, moveRunOutcome, nudgePathTemplate, unknownOutcomeNotice, waiterKey,
+	watchedRunNotice, type MoveRunOutcome, type MoveRunWaiters, type WatchedRun } from "./move-workflow.ts";
+
+const runKey = "run";
 
 /**
- * [Claude] Waits for one run of the move workflow, named by `idFromName` with the key of the run.
- * The call of the action waits in `wait`, making no requests to GitHub; a nudge makes the waiter look at the run once,
- * within the invocation of the nudge.
- * A nudge for a run that no call waits for only leaves a mark, which the next `wait` acts on, so that a nudge from a
- * stranger makes no request to GitHub.
+ * [Claude] Watches one run of the move workflow, named by `idFromName` with the key of the run, and reports a failed
+ * run to the next call of any action.
+ * The run is kept in storage until its outcome is known, so that the watcher outlives the call that started the run.
+ * A nudge makes the watcher look at the run once, within the invocation of the nudge; an alarm at the deadline looks
+ * at it one last time, in case no nudge came.
+ * A nudge for a run that is not watched only leaves a mark in memory, which `watch` acts on, so that a nudge from a
+ * stranger makes no request to GitHub and stores nothing.
  */
 export class MoveRunWaiter extends DurableObject<Environment> {
-	#waiting: { repository: string; runId: number; authorEmail: string; finish: ( outcome: MoveRunOutcome ) => void } | undefined;
 	#nudged = false;
 
-	async wait( repository: string, runId: number, authorEmail: string, milliseconds: number ): Promise<MoveRunOutcome> {
-		return await new Promise<MoveRunOutcome>( resolve => {
-			const timer = setTimeout( () => finish( { kind: "timeout" } ), milliseconds );
-			const finish = ( outcome: MoveRunOutcome ) => {
-				clearTimeout( timer );
-				this.#waiting = undefined;
-				resolve( outcome );
-			};
-			this.#waiting = { repository, runId, authorEmail, finish };
-			if( this.#nudged )
-				void this.#check();
-		} );
+	async watch( run: WatchedRun ): Promise<void> {
+		await this.ctx.storage.put( runKey, run );
+		await this.ctx.storage.setAlarm( Date.parse( run.startedAt ) + moveRunDeadlineMilliseconds );
+		if( this.#nudged )
+			await this.#check( run );
 	}
 
 	async nudge(): Promise<void> {
 		this.#nudged = true;
-		if( this.#waiting !== undefined )
-			await this.#check();
+		const run = await this.ctx.storage.get<WatchedRun>( runKey );
+		if( run !== undefined )
+			await this.#check( run );
 	}
 
-	async #check(): Promise<void> {
-		const waiting = this.#waiting;
-		if( waiting === undefined )
+	override async alarm(): Promise<void> {
+		const run = await this.ctx.storage.get<WatchedRun>( runKey );
+		if( run === undefined )
 			return;
+		const timeZone = settingsFromEnvironment( this.env ).timeZone;
+		let notice: string | undefined;
+		try {
+			notice = watchedRunNotice( run, await this.#outcome( run ), timeZone );
+		} catch( error ) {
+			console.error( error );
+			notice = unknownOutcomeNotice( run, error instanceof Error ? error.message : String( error ), timeZone );
+		}
+		await this.#finish( notice );
+	}
+
+	async #check( run: WatchedRun ): Promise<void> {
 		this.#nudged = false;
 		try {
-			const fetcher: Fetcher = ( input, init ) => fetch( input, init );
-			const repository = await GitHubRepository.open( this.env.GITHUB_TOKEN, waiting.repository, fetcher );
-			const outcome = await moveRunOutcome( repository, waiting.runId, waiting.authorEmail );
+			const outcome = await this.#outcome( run );
 			if( outcome !== undefined )
-				waiting.finish( outcome );
+				await this.#finish( watchedRunNotice( run, outcome, settingsFromEnvironment( this.env ).timeZone ) );
 		} catch( error ) {
-			// [Claude] Keep waiting after a failed look, because the next nudge or the timeout still ends the wait.
+			// [Claude] Keep watching after a failed look, because the next nudge or the alarm still looks again.
 			console.error( error );
 		}
+	}
+
+	async #outcome( run: WatchedRun ): Promise<MoveRunOutcome | undefined> {
+		const fetcher: Fetcher = ( input, init ) => fetch( input, init );
+		const repository = await GitHubRepository.open( this.env.GITHUB_TOKEN, run.repository, fetcher );
+		return await moveRunOutcome( repository, run.runId );
+	}
+
+	/**
+	 * [Claude] Stops watching, and hands the notice, if any, to the background of the server, which reports it.
+	 * A nudge and the alarm may both learn the outcome, so only the first to remove the run reports it.
+	 */
+	async #finish( notice: string | undefined ): Promise<void> {
+		if( await this.ctx.storage.get( runKey ) === undefined )
+			return;
+		await this.ctx.storage.delete( runKey );
+		await this.ctx.storage.deleteAlarm();
+		if( notice !== undefined )
+			await durableBackgroundBatches( this.env ).report( notice );
 	}
 }
 
 /**
- * [Claude] Returns the waiters of the runs of the move workflow, one Durable Object per run.
+ * [Claude] Returns the watchers of the runs of the move workflow, one Durable Object per run.
  */
 export function durableMoveRunWaiters( environment: Environment, origin: string ): MoveRunWaiters {
-	const waiterOf = ( repository: string, runId: number ) =>
-		environment.MOVE_RUN_WAITER.get( environment.MOVE_RUN_WAITER.idFromName( waiterKey( repository, runId ) ) );
 	return {
-		wait: ( repository, runId, authorEmail, milliseconds ) => waiterOf( repository, runId ).wait( repository, runId, authorEmail, milliseconds ),
+		watch: run => waiterOf( environment, run.repository, run.runId ).watch( run ),
 		nudgeUrlTemplate: repository => origin + nudgePathTemplate( repository )
 	};
 }
 
+function waiterOf( environment: Environment, repository: string, runId: number ) {
+	return environment.MOVE_RUN_WAITER.get( environment.MOVE_RUN_WAITER.idFromName( waiterKey( repository, runId ) ) );
+}
+
 /**
- * [Claude] Passes a nudge on to the waiter of its run.
+ * [Claude] Passes a nudge on to the watcher of its run.
  */
 export async function nudge( environment: Environment, repository: string, runId: number ): Promise<void> {
-	const waiter = environment.MOVE_RUN_WAITER.get( environment.MOVE_RUN_WAITER.idFromName( waiterKey( repository, runId ) ) );
-	await waiter.nudge();
+	await waiterOf( environment, repository, runId ).nudge();
 }

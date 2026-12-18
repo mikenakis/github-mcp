@@ -104,6 +104,7 @@ describe( "batch", () => {
 			started,
 			failures,
 			start: async batch => { started.push( batch ); },
+			report: async failure => { failures.push( failure ); },
 			takeFailures: async () => failures.splice( 0 )
 		};
 	}

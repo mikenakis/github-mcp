@@ -28,7 +28,8 @@
 	"durable_objects": {
 		"bindings": [
 			{ "name": "REPOSITORY_CACHE", "class_name": "RepositoryCache" },
-			// [Claude] Each run of the move workflow of a repository gets one MoveRunWaiter, which keeps nothing in storage.
+			// [Claude] Each run of the move workflow of a repository gets one MoveRunWaiter, which keeps the run in storage
+			// until its outcome is known.
 			{ "name": "MOVE_RUN_WAITER", "class_name": "MoveRunWaiter" },
 			// [Claude] The whole server has one BatchRunner, which keeps the batches that were started without waiting, and
 			// their failures, in storage.

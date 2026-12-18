@@ -29,11 +29,14 @@ export interface PendingBatch {
 }
 
 /**
- * [Claude] Runs batches without waiting, and keeps their failures until the next call of any action reports them.
+ * [Claude] Runs batches without waiting, and keeps their failures, and the failures of other work done in the
+ * background, until the next call of any action reports them.
  */
 export interface BackgroundBatches {
 	start( batch: PendingBatch ): Promise<void>;
-	/** [Claude] Returns the failures of the batches that ran without waiting, each only once. */
+	/** [Claude] Keeps a failure of work done in the background, for the next call of any action to report. */
+	report( failure: string ): Promise<void>;
+	/** [Claude] Returns the failures of the work done in the background, each only once. */
 	takeFailures(): Promise<string[]>;
 }
 
@@ -42,6 +45,7 @@ export interface BackgroundBatches {
  */
 export const noBackgroundBatches: BackgroundBatches = {
 	start: async () => { throw new Error( "This server cannot run batches without waiting." ); },
+	report: async () => {},
 	takeFailures: async () => []
 };
 
@@ -85,7 +89,8 @@ export function backgroundFailureText( batch: PendingBatch, outcome: BatchOutcom
 }
 
 /**
- * [Claude] Returns the result with the failures of earlier batches before it, so that the client learns of them.
+ * [Claude] Returns the result with the failures of earlier work done in the background before it, so that the client
+ * learns of them.
  */
 export function withNotices( result: ToolResult, failures: readonly string[] ): ToolResult {
 	if( failures.length === 0 )

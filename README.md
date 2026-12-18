@@ -32,8 +32,8 @@ action `list_actions` describes all the others:
 - `list_repositories` lists the repositories that the token reaches; `create_repository` creates one.
 - `batch` runs a list of calls of the actions that change something (`write_files`, `move_file`, `move_files` and
   `create_repository`), one after another, and stops at the first that fails. Those actions run only this way, even a
-  single one. With `wait` false, it answers at once and runs the calls in the background, including waiting for a move
-  workflow; a failure is told with a line `NOTICE:` at the start of the answer to the next call of any action.
+  single one. With `wait` false, it answers at once and runs the calls in the background; a failure is told with a line
+  `NOTICE:` at the start of the answer to the next call of any action.
 
 Every action that works on files takes the repository as `owner/name`.
 
@@ -85,8 +85,10 @@ plan that allows custom connectors. The Workers Free plan is enough.
 A plain move keeps every file as it was, so links to and from the moved files break. A repository that needs more,
 such as an Obsidian vault whose links must follow the moved notes, can bring its own move workflow:
 `.github/workflows/github-mcp-move.yml`. When it has one, `move_file` and `move_files` check the moves against the
-files, then start the workflow on the default branch and wait for it for up to 210 seconds, instead of moving
-anything themselves. The workflow gets these inputs, all strings:
+files, then start the workflow on the default branch, instead of moving anything themselves, and answer at once: they
+never wait for the workflow, so the files reach their new paths only once it has run. A run that fails, or that has
+not finished 210 seconds after its start, is told with a line `NOTICE:` at the start of the answer to the next call of
+any action. The workflow gets these inputs, all strings:
 
 | Input | What it is |
 | --- | --- |
@@ -97,9 +99,9 @@ anything themselves. The workflow gets these inputs, all strings:
 
 The workflow makes the moves and the commit and pushes it. It must have a job named `nudge`, which runs last, whatever
 the outcome of the other jobs (`needs` on them and `if: always()`), and calls the nudge address. The server does not
-poll: each nudge makes it look at the run once, and once every job but `nudge` has completed, the action reports the
-outcome, with the end of the log of the failed step if a job failed. The nudge address needs no sign-in, because a
-nudge only makes the server look at a run that a call is waiting for. The workflow of the Obsidian vault of the owner,
+poll: each nudge makes it look at the run once, and once every job but `nudge` has completed, it knows the outcome,
+and reports a failure with the end of the log of the failed step. The nudge address needs no sign-in, because a nudge
+only makes the server look at a run that it started itself and is watching. The workflow of the Obsidian vault of the owner,
 which moves with [vault-links](https://github.com/mikenakis/digital-garden-tooling/tree/master/vault-links), is an
 example.
 
@@ -154,13 +156,16 @@ Workers Free plan. `find_by_name` shows at most 200 paths, with a `TRUNCATED:` l
 
 `move_file` and `move_files` (`src/moves.ts`) move files and folders in one commit, as if all moved at the same
 moment, and change nothing else: a moved file keeps its blob, so links to and from it stay as they were. In a
-repository with a move workflow (`src/move-workflow.ts`), the call waits in a Durable Object, `MoveRunWaiter`
-(`src/move-run-waiter.ts`), one per run, which a nudge wakes; it makes no request to GitHub while it waits.
+repository with a move workflow (`src/move-workflow.ts`), the call starts the run and hands it to a Durable Object,
+`MoveRunWaiter` (`src/move-run-waiter.ts`), one per run, which keeps the run in storage until its outcome is known.
+Each nudge makes it look at the run once, and an alarm 210 seconds after the start of the run looks one last time, in
+case no nudge came; it makes no other request to GitHub. It hands a failure to `BatchRunner`, which keeps it for the
+next call of any action.
 
 `batch` (`src/batch.ts`) checks every call against the parameters of its action before any runs. A batch with `wait`
 false goes to a Durable Object, `BatchRunner` (`src/batch-runner.ts`), one for the whole server, which stores it and
 runs it in an alarm, because a Worker may keep working for only a short time after it has answered, while an alarm may
-run long enough to wait for a move workflow. The batches run one after another, in the order in which they came, each
+run for minutes. The batches run one after another, in the order in which they came, each
 in an alarm of its own; a batch is removed from storage before it runs, so that a retried alarm never runs it twice.
 The failures stay in storage until the next call of any action takes them and puts them before its own result.
 

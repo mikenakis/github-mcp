@@ -66,7 +66,7 @@ let provider: OAuthProvider<Environment> | undefined;
 export default {
 	async fetch( request, environment, context ) {
 		// [Claude] Serve the nudges of the move workflow without a sign-in, because a nudge only makes the server look at
-		// a run that a call of the server is waiting for.
+		// a run that the server itself started and is watching.
 		const nudged = request.method === "POST" ? parseNudgePath( new URL( request.url ).pathname ) : undefined;
 		if( nudged !== undefined ) {
 			await nudge( environment, nudged.repository, nudged.runId );

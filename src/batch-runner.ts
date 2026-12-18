@@ -1,5 +1,6 @@
 /*
- * [Claude] Defines the Durable Object that runs the batches that were started without waiting.
+ * [Claude] Defines the Durable Object that runs the batches that were started without waiting, and keeps the failures
+ * of the work done in the background.
  */
 import { DurableObject } from "cloudflare:workers";
 import { backgroundFailureText, runCalls, type BackgroundBatches, type BatchOutcome, type PendingBatch } from "./batch.ts";
@@ -25,15 +26,20 @@ function timeKey( prefix: string ): string {
 
 /**
  * [Claude] Runs the batches that were started without waiting, one after another, in the order in which they came, and
- * keeps their failures until the next call of any action takes them; there is one such object for the whole server.
+ * keeps their failures, and those of the runs of the move workflow, until the next call of any action takes them; there
+ * is one such object for the whole server.
  * The batches run in an alarm, because a Worker may keep working for only a short time after it has answered, while an
- * alarm may run for minutes, long enough to wait for a move workflow.
+ * alarm may run for minutes.
  */
 export class BatchRunner extends DurableObject<Environment> {
 	async start( batch: PendingBatch ): Promise<void> {
 		await this.ctx.storage.put( timeKey( batchPrefix ), batch );
 		if( await this.ctx.storage.getAlarm() === null )
 			await this.ctx.storage.setAlarm( Date.now() );
+	}
+
+	async report( failure: string ): Promise<void> {
+		await this.ctx.storage.put( timeKey( failurePrefix ), failure );
 	}
 
 	async takeFailures(): Promise<string[]> {
@@ -84,6 +90,7 @@ export function durableBackgroundBatches( environment: Environment ): Background
 	const runner = () => environment.BATCH_RUNNER.get( environment.BATCH_RUNNER.idFromName( "batches" ) );
 	return {
 		start: batch => runner().start( batch ),
+		report: failure => runner().report( failure ),
 		takeFailures: () => runner().takeFailures()
 	};
 }

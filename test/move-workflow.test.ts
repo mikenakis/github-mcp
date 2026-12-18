@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { Settings } from "../src/environment.ts";
 import { GitHubRepository, type Fetcher } from "../src/github.ts";
-import { moveRunOutcome, parseNudgePath, type MoveRunOutcome, type MoveRunWaiters } from "../src/move-workflow.ts";
+import { moveRunOutcome, parseNudgePath, unknownOutcomeNotice, watchedRunNotice, type MoveRunWaiters, type WatchedRun } from "../src/move-workflow.ts";
 import { createActions, dispatch } from "../src/tools.ts";
 
 const settings: Settings = { domain: "example.com", timeZone: "UTC" };
@@ -69,25 +69,23 @@ describe( "moves through the move workflow", () => {
 		expect( result.content[0]?.text ).toContain( "Moved 1 files in one commit" );
 	} );
 
-	test( "a repository with the workflow gets a run of it, with the moves, the commit and the nudge address", async () => {
+	test( "a repository with the workflow gets a run of it, with the moves, the commit and the nudge address, and the call does not wait for it", async () => {
 		const requests: { key: string; body: unknown }[] = [];
 		const fetcher = routedFetcher( [
 			[ "POST https://api.github.com/repos/owner/vault/actions/workflows/github-mcp-move.yml/dispatches",
 				() => json( { workflow_run_id: 77, run_url: "x", html_url: "https://github.com/owner/vault/actions/runs/77" } ) ],
 			...baseRoutes
 		], requests );
-		const waited: unknown[] = [];
+		const watched: WatchedRun[] = [];
 		const waiters: MoveRunWaiters = {
-			wait: async ( ...parameters ) => {
-				waited.push( parameters );
-				return { kind: "finished", text: "Moved.", isError: false };
-			},
+			watch: async run => { watched.push( run ); },
 			nudgeUrlTemplate: repository => `https://example.com/nudge/${repository}/{run}`
 		};
 		const result = await dispatch( createActions( "token", fetcher, "Claude", settings, undefined, waiters ), "batch", inBatch( "move_files",
 			{ repository: "owner/vault", moves: [ { from_path: "a.md", to_path: "x/a.md" } ], message: "Move a" } ) );
 		expect( result.isError ).toBeUndefined();
-		expect( result.content[0]?.text ).toContain( "Moved.\nThe run: https://github.com/owner/vault/actions/runs/77" );
+		expect( result.content[0]?.text ).toContain( "Started the move workflow \"github-mcp-move.yml\"" );
+		expect( result.content[0]?.text ).toContain( "The run: https://github.com/owner/vault/actions/runs/77" );
 		const dispatched = requests.find( request => request.key.includes( "/dispatches" ) )!.body as { ref: string; inputs: Record<string, string>; return_run_details: boolean };
 		expect( dispatched.ref ).toBe( "master" );
 		expect( dispatched.return_run_details ).toBe( true );
@@ -96,7 +94,8 @@ describe( "moves through the move workflow", () => {
 		expect( dispatched.inputs["author_name"] ).toBe( "Claude" );
 		expect( dispatched.inputs["author_email"] ).toBe( "claude@example.com" );
 		expect( dispatched.inputs["nudge_url"] ).toBe( "https://example.com/nudge/owner/vault/{run}" );
-		expect( waited ).toEqual( [ [ "owner/vault", 77, "claude@example.com", 210_000 ] ] );
+		expect( watched ).toEqual( [ { repository: "owner/vault", runId: 77, runUrl: "https://github.com/owner/vault/actions/runs/77",
+			clientName: "Claude", startedAt: expect.any( String ) } ] );
 	} );
 
 	test( "a mistake in the moves fails before any run starts", async () => {
@@ -108,20 +107,31 @@ describe( "moves through the move workflow", () => {
 		expect( requests.some( request => request.key.includes( "/dispatches" ) ) ).toBe( false );
 	} );
 
-	test( "a run that does not finish in time is named", async () => {
-		const fetcher = routedFetcher( [
-			[ "/dispatches", () => json( { workflow_run_id: 78, run_url: "x", html_url: "https://github.com/owner/vault/actions/runs/78" } ) ],
-			...baseRoutes
-		] );
-		const waiters: MoveRunWaiters = {
-			wait: async (): Promise<MoveRunOutcome> => ( { kind: "timeout" } ),
-			nudgeUrlTemplate: () => "https://example.com/nudge/owner/vault/{run}"
-		};
-		const result = await dispatch( createActions( "token", fetcher, "Claude", settings, undefined, waiters ), "batch", inBatch( "move_file",
-			{ repository: "owner/vault", from_path: "a.md", to_path: "c.md", message: "Rename" } ) );
-		expect( result.isError ).toBe( true );
-		expect( result.content[0]?.text ).toContain( "did not finish within 210 seconds" );
-		expect( result.content[0]?.text ).toContain( "run 78" );
+} );
+
+describe( "notices of watched runs", () => {
+	const run: WatchedRun = { repository: "owner/vault", runId: 78, runUrl: "https://github.com/owner/vault/actions/runs/78",
+		clientName: "Claude", startedAt: "2026-12-14T10:00:00Z" };
+
+	test( "a run that succeeded needs no notice", () => {
+		expect( watchedRunNotice( run, { text: "Moved.", isError: false }, "UTC" ) ).toBeUndefined();
+	} );
+
+	test( "a failed run is reported with its report and its address", () => {
+		const notice = watchedRunNotice( run, { text: "It failed.", isError: true }, "UTC" );
+		expect( notice ).toContain( "A move that Claude started in \"owner/vault\" at 2026-12-14 10:00 UTC" );
+		expect( notice ).toContain( "failed:\n\nIt failed.\nThe run: https://github.com/owner/vault/actions/runs/78" );
+	} );
+
+	test( "a run that does not finish in time is named", () => {
+		const notice = watchedRunNotice( run, undefined, "UTC" );
+		expect( notice ).toContain( "did not finish within 210 seconds" );
+		expect( notice ).toContain( "run 78" );
+	} );
+
+	test( "a run whose outcome could not be learned is named, with the reason", () => {
+		const notice = unknownOutcomeNotice( run, "GitHub is down", "UTC" );
+		expect( notice ).toContain( ": GitHub is down. Look at its run 78" );
 	} );
 } );
 
@@ -136,21 +146,15 @@ describe( "moveRunOutcome", () => {
 	test( "waits while the move job runs, whatever the nudge job does", async () => {
 		const outcome = await moveRunOutcome( repository( [
 			[ "/actions/runs/9/jobs", () => json( { jobs: [ moveJob( "in_progress", null ), nudgeJob ] } ) ]
-		] ), 9, "claude@example.com" );
+		] ), 9 );
 		expect( outcome ).toBeUndefined();
 	} );
 
-	test( "reports the commit of a passed run", async () => {
+	test( "reports a passed run", async () => {
 		const outcome = await moveRunOutcome( repository( [
-			[ "/actions/runs/9/jobs", () => json( { jobs: [ moveJob( "completed", "success" ), nudgeJob ] } ) ],
-			[ "/commits/master", () => json( { sha: "abcdef123456", commit: { author: { name: "Claude", date: "2026-12-14T10:00:03Z" },
-				message: "Move a\n\nCo-Authored-By: Claude <claude@example.com>\n" }, files: [
-				{ filename: "x/a.md", previous_filename: "a.md", status: "renamed", patch: "" },
-				{ filename: "b.md", status: "modified", patch: "-[a](a.md)\n+[a](x/a.md)" }
-			] } ) ]
-		] ), 9, "claude@example.com" );
-		expect( outcome ).toEqual( { kind: "finished", isError: false,
-			text: "The move workflow \"github-mcp-move.yml\" made the move.\nCommit abcdef1: 1 files moved, 1 files edited." } );
+			[ "/actions/runs/9/jobs", () => json( { jobs: [ moveJob( "completed", "success" ), nudgeJob ] } ) ]
+		] ), 9 );
+		expect( outcome ).toEqual( { isError: false, text: "The move workflow \"github-mcp-move.yml\" made the move." } );
 	} );
 
 	test( "reports the end of the log of the failed step of a failed run", async () => {
@@ -159,9 +163,8 @@ describe( "moveRunOutcome", () => {
 		const outcome = await moveRunOutcome( repository( [
 			[ "/actions/runs/9/jobs", () => json( { jobs: [ moveJob( "completed", "failure" ), nudgeJob ] } ) ],
 			[ "/actions/jobs/5/logs", () => new Response( log, { status: 200 } ) ]
-		] ), 9, "claude@example.com" );
-		expect( outcome?.kind ).toBe( "finished" );
-		const finished = outcome as { text: string; isError: boolean };
+		] ), 9 );
+		const finished = outcome!;
 		expect( finished.isError ).toBe( true );
 		expect( finished.text ).toContain( "failed, so nothing was moved" );
 		expect( finished.text ).toContain( "Failed step 4: \"Move\"" );

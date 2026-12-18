@@ -605,15 +605,6 @@ export class GitHubRepository {
 	}
 
 	/**
-	 * [Claude] Returns the latest commit of the branch, with its files.
-	 */
-	async readBranchHead(): Promise<Commit> {
-		const body = await this.#json<GitHubCommit>( "GET", `/commits/${encodeURIComponent( this.#branch )}`, undefined,
-			"read the latest commit" );
-		return commitFromGitHubCommit( body );
-	}
-
-	/**
 	 * [Claude] Returns the jobs of the latest attempt of the run, with their steps.
 	 */
 	async listRunJobs( runId: number ): Promise<WorkflowJob[]> {
