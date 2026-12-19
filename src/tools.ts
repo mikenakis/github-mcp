@@ -8,6 +8,7 @@ import { fieldQueryProblem, fieldTests, type FieldQuery } from "./field-search.t
 import { listing, maximumOperationCount, maximumReadBytes, maximumWriteBytes, readFiles, readFolder, writeFiles, type FileOperation } from "./files.ts";
 import { createRepository, GitHubRepository, listRepositories, maximumCommitCount, type CommitDescription, type Fetcher, type TreeChange } from "./github.ts";
 import { commitDetail, commitListing } from "./history.ts";
+import { serverIcons } from "./landing-page.ts";
 import { moveThroughWorkflow, moveWorkflowFile, type MoveRunWaiters } from "./move-workflow.ts";
 import { plannedRelocations, type Move } from "./moves.ts";
 import { countByNameResult, findByNameResult, globRegex, isGlob } from "./name-search.ts";
@@ -727,7 +728,8 @@ const toolDescription = "Works with GitHub repositories: reads, searches and edi
 
 export function createServer( token: string, fetcher: Fetcher, clientName: string | undefined, settings: Settings,
 	queries: QueryService, waiters: MoveRunWaiters, background: BackgroundBatches ): McpServer {
-	const server = new McpServer( { name: "github-mcp", version: "1.0.0" }, { instructions: serverInstructions } );
+	const server = new McpServer( { name: "github-mcp", version: "1.0.0", icons: serverIcons( `https://${settings.domain}` ) },
+		{ instructions: serverInstructions } );
 	const actions = createActions( token, fetcher, clientName, settings, queries, waiters, background );
 	server.registerTool( toolName, {
 		description: toolDescription,

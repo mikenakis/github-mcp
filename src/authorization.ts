@@ -1,10 +1,10 @@
 import { AuthorizationError, authorizationErrorRedirect, type AuthRequest, type ConsentDescription } from "@cloudflare/workers-oauth-provider";
 import { publicOrigin, type Environment, type GrantProperties } from "./environment.ts";
 import { assert } from "./failure.ts";
-import { favicon, landingPage } from "./landing-page.ts";
+import { favicon, faviconIco, landingPage } from "./landing-page.ts";
 
 /**
- * [Claude] Handles everything that is not an MCP request: the landing page and its favicon, the consent page, the
+ * [Claude] Handles everything that is not an MCP request: the landing page and its favicons, the consent page, the
  * sign-in through GitHub, and its callback. The OAuth provider itself serves discovery, client registration and the token endpoint.
  */
 export const authorizationHandler: ExportedHandler<Environment> = {
@@ -21,6 +21,8 @@ export const authorizationHandler: ExportedHandler<Environment> = {
 				return landingPage();
 			if( url.pathname === "/favicon.svg" )
 				return favicon();
+			if( url.pathname === "/favicon.ico" )
+				return faviconIco();
 			return new Response( "Not found\n", { status: 404 } );
 		} catch( error ) {
 			if( error instanceof AuthorizationError ) {
