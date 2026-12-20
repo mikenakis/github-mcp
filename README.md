@@ -11,7 +11,7 @@ the app that made it, with a `Co-Authored-By:` line that also names the app.
 > the token only the repositories and permissions you accept that for. Mistakes can be undone from the git history,
 > because every change is a commit.
 
-Designation: claude-first. The owner, @MikeNakis, allows Claude Code to commit and push changes to this repository without asking.
+Designation: claude-first. (Claude commits and pushes changes here without asking.)
 
 ## What it offers
 
