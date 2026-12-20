@@ -2,7 +2,7 @@
  * [Claude] Reads several files in one call, and applies a list of changes to several files in one commit.
  */
 import { ToolFailure } from "./failure.ts";
-import { BranchMovedFailure, gitBlobSha, GitHubRepository, type CommitDescription, type DirectoryEntry, type Snapshot, type TreeChange, type TreeFile } from "./github.ts";
+import { BranchMovedFailure, EmptyRepositoryFailure, gitBlobSha, GitHubRepository, type CommitDescription, type DirectoryEntry, type Snapshot, type TreeChange, type TreeFile } from "./github.ts";
 import type { NewBlob } from "./queries.ts";
 import { isSearchable } from "./search.ts";
 import { textWithInsertion, textWithReplacement } from "./text.ts";
@@ -84,7 +84,17 @@ export async function writeFiles( repository: GitHubRepository, operations: read
 		throw new ToolFailure( `The texts of this call add up to ${totalBytes} bytes, ${totalBytes - maximumWriteBytes} more than the ` +
 			`limit of ${maximumWriteBytes}. Nothing was committed; split the operations into several calls.` );
 
-	const snapshot = await repository.snapshot();
+	// [Claude] Treat a repository without commits as one without files, whose first commit `commitFirst` makes.
+	let snapshot: Snapshot;
+	let isEmpty = false;
+	try {
+		snapshot = await repository.snapshot();
+	} catch( error ) {
+		if( !( error instanceof EmptyRepositoryFailure ) )
+			throw error;
+		snapshot = { commit: "", tree: "", files: [], otherPaths: [] };
+		isEmpty = true;
+	}
 	const files = new Map( snapshot.files.map( file => [ file.path, file ] ) );
 
 	// [Claude] Read the current text of the files that an operation edits before any earlier operation of this call
@@ -181,7 +191,10 @@ export async function writeFiles( repository: GitHubRepository, operations: read
 		throw new ToolFailure( "The operations cancel each other out, so there is nothing to commit." );
 
 	try {
-		await repository.commitChanges( snapshot.commit, snapshot.tree, changes, commit );
+		if( isEmpty )
+			await repository.commitFirst( changes, commit );
+		else
+			await repository.commitChanges( snapshot.commit, snapshot.tree, changes, commit );
 	} catch( error ) {
 		if( !( error instanceof BranchMovedFailure ) )
 			throw error;

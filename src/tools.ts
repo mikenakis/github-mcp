@@ -565,9 +565,9 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			} ),
 
 		// [Claude] Offer no action that deletes a repository, because the git history cannot undo that.
-		changeAction( "create_repository", "Creates a new repository in the GitHub account of the token of the server, with a " +
-			"README as its first commit, so that the other actions can work on it at once. Fails if a repository with that " +
-			"name already exists.",
+		changeAction( "create_repository", "Creates a new, empty repository in the GitHub account of the token of the server, " +
+			"with no commits; the first write_files call makes its first commit. Fails if a repository with that name " +
+			"already exists.",
 			z.object( {
 				name: z.string().min( 1 ).describe( "The name of the new repository, without the owner, e.g. \"my-project\"; " +
 					"letters, digits, \".\", \"-\" and \"_\" only." ),

@@ -29,7 +29,8 @@ action `list_actions` describes all the others:
   one repository or in many.
 - `list_commits` and `show_commit` show the history; `list_workflow_runs` and `show_workflow_run` show GitHub Actions
   runs and the end of the log of a failed step.
-- `list_repositories` lists the repositories that the token reaches; `create_repository` creates one.
+- `list_repositories` lists the repositories that the token reaches; `create_repository` creates one,
+  empty, with no commits; the first `write_files` call on it makes its first commit.
 - `batch` runs a list of calls of the actions that change something (`write_files`, `move_file`, `move_files` and
   `create_repository`), one after another, and stops at the first that fails. Those actions run only this way, even a
   single one. With `wait` false, it answers at once and runs the calls in the background; a failure is told with a line

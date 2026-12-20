@@ -123,6 +123,61 @@ describe( "GitHubRepository", () => {
 			.rejects.toThrow( /Nothing was changed/ );
 	} );
 
+	test( "makes the first commit of an empty repository with one file through the Contents API", async () => {
+		const { fetcher, requests } = scriptedFetcher( [ json( 201, { commit: { sha: "c1", tree: { sha: "t1" }, parents: [] } } ) ] );
+		await repository( fetcher ).commitFirst( [ { path: "docs/a b.md", mode: "100644", content: "Καλημέρα\n" } ],
+			{ message: "First", author: { name: "A", email: "a@x" } } );
+		expect( requests ).toEqual( [ {
+			url: "https://api.github.com/repos/owner/repository/contents/docs/a%20b.md",
+			method: "PUT",
+			body: { message: "First", author: { name: "A", email: "a@x" }, committer: { name: "A", email: "a@x" },
+				content: base64( "Καλημέρα\n" ) }
+		} ] );
+	} );
+
+	test( "makes the first commit of an empty repository with several files as one root commit", async () => {
+		const { fetcher, requests } = scriptedFetcher( [
+			json( 201, { commit: { sha: "c1", tree: { sha: "t1" }, parents: [] } } ),
+			json( 201, { sha: "t2" } ),
+			json( 201, { sha: "c2" } ),
+			json( 200, {} )
+		] );
+		await repository( fetcher ).commitFirst( [
+			{ path: "a.md", mode: "100644", content: "one" },
+			{ path: "b.md", mode: "100644", content: "two" }
+		], { message: "First", author: { name: "A", email: "a@x" } } );
+		expect( requests.map( request => request.method ) ).toEqual( [ "PUT", "POST", "POST", "PATCH" ] );
+		expect( requests[1]?.body ).toEqual( { tree: [
+			{ path: "a.md", mode: "100644", type: "blob", content: "one" },
+			{ path: "b.md", mode: "100644", type: "blob", content: "two" }
+		] } );
+		expect( requests[2]?.body ).toEqual( { message: "First", author: { name: "A", email: "a@x" }, tree: "t2", parents: [] } );
+		expect( requests[3]?.url ).toBe( "https://api.github.com/repos/owner/repository/git/refs/heads/master" );
+		expect( requests[3]?.body ).toEqual( { sha: "c2", force: true } );
+	} );
+
+	test( "commits the other files on top, without force, when an empty repository got a commit in between", async () => {
+		const { fetcher, requests } = scriptedFetcher( [
+			json( 201, { commit: { sha: "c1", tree: { sha: "t1" }, parents: [ { sha: "c0" } ] } } ),
+			json( 201, { sha: "t2" } ),
+			json( 201, { sha: "c2" } ),
+			json( 200, {} )
+		] );
+		await repository( fetcher ).commitFirst( [
+			{ path: "a.md", mode: "100644", content: "one" },
+			{ path: "b.md", mode: "100644", content: "two" }
+		], { message: "First", author: { name: "A", email: "a@x" } } );
+		expect( requests[1]?.body ).toEqual( { base_tree: "t1", tree: [ { path: "b.md", mode: "100644", type: "blob", content: "two" } ] } );
+		expect( requests[2]?.body ).toEqual( { message: "First", author: { name: "A", email: "a@x" }, tree: "t2", parents: [ "c1" ] } );
+		expect( requests[3]?.body ).toEqual( { sha: "c2", force: false } );
+	} );
+
+	test( "reports a file that appeared in an empty repository in between as a moved branch", async () => {
+		const { fetcher } = scriptedFetcher( [ json( 422, { message: "\"sha\" wasn't supplied." } ) ] );
+		await expect( repository( fetcher ).commitFirst( [ { path: "a.md", mode: "100644", content: "one" } ],
+			{ message: "First", author: { name: "A", email: "a@x" } } ) ).rejects.toThrow( /Nothing was changed/ );
+	} );
+
 	test( "takes a snapshot of the branch with every file of its tree", async () => {
 		const { fetcher, requests } = scriptedFetcher( [
 			json( 200, { object: { sha: "c1" } } ),
@@ -257,14 +312,14 @@ describe( "GitHubRepository", () => {
 		await expect( GitHubRepository.open( "token", "owner/nope", fetcher ) ).rejects.toThrow( /no access to it/ );
 	} );
 
-	test( "creates a private repository with a first commit", async () => {
+	test( "creates an empty private repository", async () => {
 		const { fetcher, requests } = scriptedFetcher( [ json( 201, { full_name: "owner/new-thing", default_branch: "master", private: true } ) ] );
 		const created = await createRepository( "token", " new-thing ", "A thing", true, fetcher );
 		expect( created ).toEqual( { fullName: "owner/new-thing", defaultBranch: "master", isPrivate: true } );
 		expect( requests[0] ).toEqual( {
 			url: "https://api.github.com/user/repos",
 			method: "POST",
-			body: { name: "new-thing", private: true, auto_init: true, description: "A thing" }
+			body: { name: "new-thing", private: true, description: "A thing" }
 		} );
 	} );
 

@@ -133,6 +133,33 @@ describe( "writeFiles", () => {
 		await expect( writeFiles( repository, [ { operation: "create", path: "c.md", text: "x" },
 			{ operation: "delete", path: "c.md", version: undefined } ], commit( "Nothing" ) ) ).rejects.toThrow( /nothing to commit/ );
 	} );
+
+	test( "makes the first commit of a repository without commits", async () => {
+		const requests: { method: string; url: string }[] = [];
+		const fetcher: Fetcher = async ( url, init ) => {
+			const method = init?.method ?? "GET";
+			requests.push( { method, url } );
+			if( url.endsWith( "/git/ref/heads/master" ) )
+				return json( 409, { message: "Git Repository is empty." } );
+			if( method === "PUT" )
+				return json( 201, { commit: { sha: "c1", tree: { sha: "t1" }, parents: [] } } );
+			throw new Error( `Unexpected request: ${method} ${url}` );
+		};
+		const repository = new GitHubRepository( "token", "owner", "repository", "master", fetcher );
+		const report = await writeFiles( repository, [ { operation: "create", path: "README.md", text: "# Hello\n" } ], commit( "Start" ) );
+		expect( report ).toBe( "Committed 1 file in one commit: created \"README.md\"." );
+		expect( requests.map( request => `${request.method} ${request.url}` ) ).toEqual( [
+			"GET https://api.github.com/repos/owner/repository/git/ref/heads/master",
+			"PUT https://api.github.com/repos/owner/repository/contents/README.md"
+		] );
+	} );
+
+	test( "refuses to edit a file of a repository without commits", async () => {
+		const fetcher: Fetcher = async () => json( 409, { message: "Git Repository is empty." } );
+		const repository = new GitHubRepository( "token", "owner", "repository", "master", fetcher );
+		await expect( writeFiles( repository, [ { operation: "replace", path: "a.md", oldText: "x", newText: "y", version: undefined } ],
+			commit( "Edit" ) ) ).rejects.toThrow( /There is no file "a.md"/ );
+	} );
 } );
 
 describe( "readFiles and readFolder", () => {

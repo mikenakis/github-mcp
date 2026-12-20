@@ -126,6 +126,14 @@ function textFromBase64( base64: string ): string {
 	return new TextDecoder( "utf-8", { fatal: true, ignoreBOM: false } ).decode( bytes );
 }
 
+function base64FromText( text: string ): string {
+	const bytes = new TextEncoder().encode( text );
+	let binary = "";
+	for( const byte of bytes )
+		binary += String.fromCharCode( byte );
+	return btoa( binary );
+}
+
 function requestHeaders( token: string, accept: string ): Record<string, string> {
 	return {
 		"Authorization": `Bearer ${token}`,
@@ -178,8 +186,7 @@ export interface CreatedRepository {
 }
 
 /**
- * [Claude] Creates a repository owned by the account of the token, with a README as its first commit, so that it has a
- * default branch for the other tools to work on.
+ * [Claude] Creates an empty repository, with no commits, owned by the account of the token.
  * GitHub answers 403 when the token lacks the Administration permission, so the failure names that permission.
  */
 export async function createRepository( token: string, name: string, description: string | undefined, isPrivate: boolean,
@@ -187,7 +194,7 @@ export async function createRepository( token: string, name: string, description
 	const trimmed = name.trim();
 	if( !repositoryShortNamePattern.test( trimmed ) || trimmed === "." || trimmed === ".." )
 		throw new ToolFailure( `"${name}" is not a valid repository name; use only letters, digits, ".", "-" and "_".` );
-	const body: Record<string, unknown> = { name: trimmed, private: isPrivate, auto_init: true };
+	const body: Record<string, unknown> = { name: trimmed, private: isPrivate };
 	if( description !== undefined && description.trim() !== "" )
 		body["description"] = description.trim();
 	const response = await fetcher( `${apiOrigin}/user/repos`, {
@@ -555,6 +562,47 @@ export class GitHubRepository {
 		if( response.status === 422 )
 			throw new BranchMovedFailure();
 		await this.#requireSuccess( response, "update the branch" );
+	}
+
+	/**
+	 * [Claude] Makes the first commit of a repository that has no commits, with all the changes, which may only create
+	 * files.
+	 * The Git Data API answers 409 for a repository without commits, so the first file is committed through the Contents
+	 * API, which also creates the branch.
+	 * When there are more files, a root commit with all of them then replaces that commit on the branch, so that the
+	 * history starts with one commit that holds them all; the branch is forced, because the root commit does not descend
+	 * from the commit that it replaces.
+	 * A commit of the Contents API with a parent means that the repository got a commit from elsewhere in between, which
+	 * forcing would lose, so the remaining files are then committed on top of it instead.
+	 */
+	async commitFirst( changes: TreeChange[], commit: CommitDescription ): Promise<void> {
+		const files = changes.map( change => {
+			assert( "content" in change );
+			return change;
+		} );
+		const first = files[0];
+		assert( first !== undefined );
+		const response = await this.#request( "PUT", `/contents/${encodedPath( first.path )}`,
+			{ message: commit.message, author: commit.author, committer: commit.author, content: base64FromText( first.content ) } );
+		// [Claude] Report a file that exists at the path as a moved branch: GitHub answers 422 for it, because the
+		// request gives no version of the file to replace, and 409 for a conflict with a commit made in between.
+		if( response.status === 422 || response.status === 409 )
+			throw new BranchMovedFailure();
+		await this.#requireSuccess( response, `create "${first.path}"` );
+		const created = await response.json() as { commit: { sha: string; tree: { sha: string }; parents: unknown[] } };
+		const rest = files.slice( 1 );
+		if( rest.length === 0 )
+			return;
+		if( created.commit.parents.length > 0 ) {
+			await this.commitChanges( created.commit.sha, created.commit.tree.sha, rest, commit );
+			return;
+		}
+		const tree = await this.#json<{ sha: string }>( "POST", "/git/trees",
+			{ tree: files.map( change => ( { ...change, type: "blob" } ) ) }, "build the new tree" );
+		const root = await this.#json<{ sha: string }>( "POST", "/git/commits",
+			{ message: commit.message, author: commit.author, tree: tree.sha, parents: [] }, "create the commit" );
+		await this.#json( "PATCH", `/git/refs/heads/${encodeURIComponent( this.#branch )}`, { sha: root.sha, force: true },
+			"update the branch" );
 	}
 
 	/**
