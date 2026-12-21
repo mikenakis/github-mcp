@@ -49,7 +49,7 @@ const blobsPerQuery = 250;
  * [Claude] A Worker has 128 MB of memory and little CPU time, so a request that would read more text than this
  * fails before it starts.
  */
-export const maximumTextBytes = 12_000_000;
+export const maximumTextBytes = 24_000_000;
 
 export function requireReadableSize( files: readonly TreeFile[] ): void {
 	const totalSize = files.reduce( ( sum, file ) => sum + file.size, 0 );
