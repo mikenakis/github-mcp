@@ -10,7 +10,13 @@ import { ToolFailure } from "./failure.ts";
 import type { CommitDescription, GitHubRepository, WorkflowJob } from "./github.ts";
 import { readableDateFromIsoDate } from "./history.ts";
 import type { Move } from "./moves.ts";
-import { maximumLoggedJobCount, stepLogLines } from "./workflows.ts";
+import { stepLogLines } from "./workflows.ts";
+
+/**
+ * [Claude] Each failed job costs two requests for its log, and a Worker on the Workers Free plan may make at most 50
+ * requests per invocation, so the report of a failed move shows the logs of at most this many failed jobs.
+ */
+const maximumLoggedJobCount = 5;
 
 /**
  * [Claude] Is the file name of the move workflow; a repository with `.github/workflows/github-mcp-move.yml` gets its

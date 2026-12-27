@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { RepositorySummary, WorkflowJob, WorkflowRun } from "../src/github.ts";
-import { repositoryListing, runDetail, runListing, stepLogLines } from "../src/workflows.ts";
+import { jobLogTail, repositoryListing, runDetail, runListing, stepLogLines } from "../src/workflows.ts";
 
 const run: WorkflowRun = {
 	id: 7, workflowName: "CI", title: "Fix the build", branch: "master", event: "push", status: "completed",
@@ -38,17 +38,22 @@ describe( "workflow runs", () => {
 			"##[error]Process completed with exit code 1." ] );
 	} );
 
-	test( "shows the last lines of the log of the failed step", () => {
-		const text = runDetail( run, [ job ], new Map( [ [ 42, log ] ] ), 2, "UTC" );
+	test( "shows the run and each job with its id, outcome and failed steps, without logs", () => {
+		const text = runDetail( run, [ job ], "UTC" );
 		expect( text ).toContain( "Outcome: failed" );
-		expect( text ).toContain( "Job \"build\": failed\nFailed step 2: \"Build\"" );
+		expect( text ).toContain( "Job 42, \"build\": failed\nFailed step 2: \"Build\"" );
+		expect( text ).not.toContain( "dotnet build" );
+	} );
+
+	test( "shows the last lines of the log of the failed step", () => {
+		const text = jobLogTail( job, log, 2 ).join( "\n" );
 		expect( text ).toContain( "Last 2 of 4 lines of the log of the step \"Build\":\nerror CS1002: ; expected\n" +
 			"##[error]Process completed with exit code 1." );
 		expect( text ).not.toContain( "Post job cleanup" );
 	} );
 
 	test( "falls back to the end of the job log when no step failed", () => {
-		const text = runDetail( run, [ { ...job, steps: [] } ], new Map( [ [ 42, log ] ] ), 1, "UTC" );
+		const text = jobLogTail( { ...job, steps: [] }, log, 1 ).join( "\n" );
 		expect( text ).toContain( "Last 1 of 7 lines of the log of the job:\nPost job cleanup." );
 	} );
 } );
@@ -60,18 +65,19 @@ describe( "repositoryListing", () => {
 		{ fullName: "owner/gamma-beta", isPrivate: true, description: "", defaultBranch: "master", pushedAt: undefined, isArchived: false, isFork: false }
 	];
 
-	test( "sorts by last push by default, newest first, with the facts of each", () => {
-		expect( repositoryListing( repositories, "all", undefined, "pushed", "UTC" ) ).toBe( "3 repositories:\n" +
-			"owner/alpha (private, default branch master, last push 2026-12-09 10:00 UTC, archived)\n" +
+	test( "lists the repositories in the order given, with the facts of each", () => {
+		expect( repositoryListing( repositories, undefined, "UTC" ) ).toBe( "3 repositories:\n" +
 			"owner/Beta (public, default branch main, last push 2026-12-01 10:00 UTC, fork): Second\n" +
+			"owner/alpha (private, default branch master, last push 2026-12-09 10:00 UTC, archived)\n" +
 			"owner/gamma-beta (private, default branch master, never pushed)" );
+		expect( repositoryListing( [], undefined, "UTC" ) ).toBe( "No repositories found." );
 	} );
 
-	test( "filters by visibility and by part of the name, ignoring case, and sorts by name", () => {
-		expect( repositoryListing( repositories, "private", "BETA", "name", "UTC" ) ).toBe( "1 repository:\n" +
-			"owner/gamma-beta (private, default branch master, never pushed)" );
-		expect( repositoryListing( repositories, "all", "beta", "name", "UTC" ).split( "\n" ).slice( 1 ).map( line => line.split( " " )[0] ) )
-			.toEqual( [ "owner/Beta", "owner/gamma-beta" ] );
-		expect( repositoryListing( repositories, "public", "alpha", "name", "UTC" ) ).toBe( "No repositories found." );
+	test( "picks from the page by part of the name, ignoring case", () => {
+		expect( repositoryListing( repositories, "BETA", "UTC" ).split( "\n" ) ).toEqual( [
+			"2 of the 3 repositories on this page have \"BETA\" in their name:",
+			"owner/Beta (public, default branch main, last push 2026-12-01 10:00 UTC, fork): Second",
+			"owner/gamma-beta (private, default branch master, never pushed)" ] );
+		expect( repositoryListing( repositories, "delta", "UTC" ) ).toBe( "No repository on this page has \"delta\" in its name." );
 	} );
 } );

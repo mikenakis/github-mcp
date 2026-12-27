@@ -72,27 +72,22 @@ describe( "GitHubRepository", () => {
 	} );
 
 	test( "lists the workflow runs of the repository", async () => {
-		const { fetcher, requests } = scriptedFetcher( [ json( 200, { total_count: 6, workflow_runs: [ { id: 7, name: "CI", display_title: "Fix",
+		const { fetcher, requests } = scriptedFetcher( [ json( 200, { workflow_runs: [ { id: 7, name: "CI", display_title: "Fix",
 			head_branch: "master", event: "push", status: "completed", conclusion: "failure", head_sha: "abcdef1234",
 			created_at: "2026-12-10T09:00:00Z", updated_at: "2026-12-10T09:05:00Z", run_attempt: 1, html_url: "https://github.com/x" } ] } ) ] );
 		const runs = await repository( fetcher ).listWorkflowRuns( 5, 2 );
-		expect( runs[0]?.conclusion ).toBe( "failure" );
+		expect( runs.items[0]?.conclusion ).toBe( "failure" );
+		expect( runs.hasNextPage ).toBe( false );
 		expect( requests[0]?.url ).toBe( "https://api.github.com/repos/owner/repository/actions/runs?per_page=5&page=2" );
 	} );
 
-	test( "lists more than 100 workflow runs in pages of 100, up to the last run", async () => {
-		const run = ( id: number ) => ( { id, name: "CI", display_title: "Fix", head_branch: "master", event: "push",
-			status: "completed", conclusion: "success", head_sha: "abcdef1234", created_at: "2026-12-10T09:00:00Z",
-			updated_at: "2026-12-10T09:05:00Z", run_attempt: 1, html_url: "https://github.com/x" } );
-		const { fetcher, requests } = scriptedFetcher( [
-			json( 200, { total_count: 1250, workflow_runs: Array.from( { length: 100 }, ( _, i ) => run( 1000 + i ) ) } ),
-			json( 200, { total_count: 1250, workflow_runs: Array.from( { length: 100 }, ( _, i ) => run( 1100 + i ) ) } ),
-			json( 200, { total_count: 1250, workflow_runs: Array.from( { length: 50 }, ( _, i ) => run( 1200 + i ) ) } )
-		] );
-		const runs = await repository( fetcher ).listWorkflowRuns( 1000, 2 );
-		expect( runs.map( listed => listed.id ) ).toEqual( Array.from( { length: 250 }, ( _, i ) => 1000 + i ) );
-		expect( requests.map( request => request.url ) ).toEqual( [ 11, 12, 13 ].map( page =>
-			`https://api.github.com/repos/owner/repository/actions/runs?per_page=100&page=${page}` ) );
+	test( "says whether GitHub has a next page of the workflow runs", async () => {
+		const response = new Response( JSON.stringify( { workflow_runs: [] } ), { status: 200, headers: {
+			"Content-Type": "application/json",
+			"Link": "<https://api.github.com/repositories/1/actions/runs?per_page=100&page=2>; rel=\"next\", <https://api.github.com/repositories/1/actions/runs?per_page=100&page=9>; rel=\"last\""
+		} } );
+		const { fetcher } = scriptedFetcher( [ response ] );
+		expect( ( await repository( fetcher ).listWorkflowRuns( 100, 1 ) ).hasNextPage ).toBe( true );
 	} );
 
 	test( "follows the redirect of a job log by hand, without the token", async () => {
@@ -267,38 +262,53 @@ describe( "GitHubRepository", () => {
 		expect( requests ).toEqual( [] );
 	} );
 
-	test( "lists the commits of a folder, reading each one for its files", async () => {
-		const detail = ( sha: string ) => json( 200, {
-			sha,
-			commit: { author: { name: "John Smith", date: "2026-11-20T13:22:00Z" }, message: `Commit ${sha}` },
-			files: [ { filename: "docs/a.md", status: "added", patch: "+x" } ]
-		} );
-		const { fetcher, requests } = scriptedFetcher( [ json( 200, [ { sha: "cc22" }, { sha: "cc11" } ] ), detail( "cc22" ), detail( "cc11" ) ] );
-		const commits = await repository( fetcher ).listCommits( "docs", 2, 3 );
+	test( "lists one page of the commits of a folder, without reading their files", async () => {
+		const entry = ( sha: string ) => ( { sha, commit: { author: { name: "John Smith", date: "2026-11-20T13:22:00Z" }, message: `Commit ${sha}` } } );
+		const { fetcher, requests } = scriptedFetcher( [ json( 200, [ entry( "cc22" ), entry( "cc11" ) ] ) ] );
+		const listed = await repository( fetcher ).listCommits( "docs", 2, 3 );
 		expect( requests.map( request => request.url ) ).toEqual( [
-			"https://api.github.com/repos/owner/repository/commits?sha=master&path=docs&per_page=2&page=3",
-			"https://api.github.com/repos/owner/repository/commits/cc22",
-			"https://api.github.com/repos/owner/repository/commits/cc11"
+			"https://api.github.com/repos/owner/repository/commits?sha=master&path=docs&per_page=2&page=3"
 		] );
-		expect( commits.map( commit => commit.id ) ).toEqual( [ "cc22", "cc11" ] );
-		expect( commits[0]?.files ).toEqual( [ { path: "docs/a.md", previousPath: undefined, status: "added", patch: "+x" } ] );
+		expect( listed.items.map( commit => commit.id ) ).toEqual( [ "cc22", "cc11" ] );
+		expect( listed.items[0]?.files ).toEqual( [] );
+		expect( listed.hasNextPage ).toBe( false );
 	} );
 
 	test( "lists the commits of the whole repository without a path filter", async () => {
 		const { fetcher, requests } = scriptedFetcher( [ json( 200, [] ) ] );
-		expect( await repository( fetcher ).listCommits( "", 10, 1 ) ).toEqual( [] );
+		expect( ( await repository( fetcher ).listCommits( "", 10, 1 ) ).items ).toEqual( [] );
 		expect( requests[0]?.url ).toBe( "https://api.github.com/repos/owner/repository/commits?sha=master&per_page=10&page=1" );
+	} );
+
+	test( "lists the commits without their files with one request", async () => {
+		const { fetcher, requests } = scriptedFetcher( [ json( 200, [ { sha: "cc22",
+			commit: { author: { name: "John Smith", date: "2026-11-20T13:22:00Z" }, message: "Commit cc22" } } ] ) ] );
+		const listed = await repository( fetcher ).listCommits( "", 100, 1 );
+		expect( requests ).toHaveLength( 1 );
+		expect( listed.items ).toEqual( [ { id: "cc22", date: "2026-11-20T13:22:00Z", authorName: "John Smith",
+			message: "Commit cc22", files: [], hasMoreFiles: false } ] );
+	} );
+
+	test( "reads a later page of the files of a commit, and says whether there are more", async () => {
+		const response = new Response( JSON.stringify( { sha: "cc22",
+			commit: { author: { name: "John Smith", date: "2026-11-20T13:22:00Z" }, message: "Big" },
+			files: [ { filename: "a.md", status: "added", patch: "+x" } ] } ), { status: 200, headers: {
+			"Content-Type": "application/json", "Link": "<https://api.github.com/x?page=3>; rel=\"next\"" } } );
+		const { fetcher, requests } = scriptedFetcher( [ response ] );
+		const commit = await repository( fetcher ).readCommit( "cc22", 2 );
+		expect( requests[0]?.url ).toBe( "https://api.github.com/repos/owner/repository/commits/cc22?page=2" );
+		expect( commit.hasMoreFiles ).toBe( true );
 	} );
 
 	test( "refuses a commit id that is not hexadecimal, without asking GitHub", async () => {
 		const { fetcher, requests } = scriptedFetcher( [] );
-		await expect( repository( fetcher ).readCommit( "../contents" ) ).rejects.toThrow( ToolFailure );
+		await expect( repository( fetcher ).readCommit( "../contents", 1 ) ).rejects.toThrow( ToolFailure );
 		expect( requests ).toEqual( [] );
 	} );
 
 	test( "reports a missing commit", async () => {
 		const { fetcher } = scriptedFetcher( [ json( 422, { message: "No commit found for SHA: abcd" } ) ] );
-		await expect( repository( fetcher ).readCommit( "abcd" ) ).rejects.toThrow( /No single commit/ );
+		await expect( repository( fetcher ).readCommit( "abcd", 1 ) ).rejects.toThrow( /No single commit/ );
 	} );
 
 	test( "opens a repository on its default branch", async () => {

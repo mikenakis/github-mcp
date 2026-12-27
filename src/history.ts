@@ -77,14 +77,16 @@ function commitHeading( commit: Commit, timeZone: string ): string {
 }
 
 /**
- * [Claude] Returns one block per commit: its short id, date, contributor and summary line, then one line per file that
- * it touched.
+ * [Claude] Returns one block per commit: its short id, date, contributor and summary line, then one line per file of
+ * the commit that it was given, and a line saying so when the commit has more files.
  */
 export function commitListing( commits: Commit[], timeZone: string ): string {
 	assert( commits.length > 0 );
 	const blocks = commits.map( commit => {
 		const summary = messageLines( commit )[0] ?? "";
 		const fileLines = commit.files.map( file => `    ${fileChangeLine( file )}` );
+		if( commit.hasMoreFiles )
+			fileLines.push( "    (more files: show_commit lists them, page by page)" );
 		return [ `${commitHeading( commit, timeZone )}: ${summary}`, ...fileLines ].join( "\n" );
 	} );
 	return blocks.join( "\n\n" );
@@ -96,16 +98,24 @@ function fileMatchesPath( file: CommitFile, path: string ): boolean {
 }
 
 /**
- * [Claude] Returns the commit with its whole message and the diff of each file that it touched, or only of the files
- * under `path` when one is given, however long the diff is.
+ * [Claude] Returns the commit with its whole message and the diff of each file of `page` of its files, or only of the
+ * files under `path` when one is given, however long the diff is; when the commit has more files, a line at the top
+ * says which page shows them.
  */
-export function commitDetail( commit: Commit, path: string | undefined, timeZone: string ): string {
+export function commitDetail( commit: Commit, path: string | undefined, page: number, timeZone: string ): string {
 	const files = path === undefined ? commit.files : commit.files.filter( file => fileMatchesPath( file, path ) );
-	if( path !== undefined && files.length === 0 )
+	if( path !== undefined && files.length === 0 && page === 1 && !commit.hasMoreFiles )
 		throw new ToolFailure( `The commit ${commit.id.slice( 0, shortIdLength )} did not touch "${path}".` );
-	const fileBlocks = files.map( file => {
+	const blocks: string[] = [];
+	if( commit.hasMoreFiles )
+		blocks.push( `MORE: the commit has more files than page ${page} of its files holds; page ${page + 1} shows the next ones.` );
+	blocks.push( commitHeading( commit, timeZone ), messageLines( commit ).join( "\n" ) );
+	if( files.length === 0 )
+		blocks.push( path === undefined ? `(No files on page ${page} of the files of this commit.)`
+			: `(No files under "${path}" on page ${page} of the files of this commit.)` );
+	for( const file of files ) {
 		const diff = file.patch ?? "(GitHub gives no diff for this file, e.g. because it is binary or huge.)";
-		return `${fileChangeLine( file )}\n${diff}`;
-	} );
-	return [ commitHeading( commit, timeZone ), messageLines( commit ).join( "\n" ), ...fileBlocks ].join( "\n\n" );
+		blocks.push( `${fileChangeLine( file )}\n${diff}` );
+	}
+	return blocks.join( "\n\n" );
 }

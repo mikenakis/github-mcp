@@ -27,8 +27,8 @@ action `list_actions` describes all the others:
 - `search` and `count` find lines by the phrases they contain; `find_files` and `count_files` find files by the values
   of their `field: value` lines; `find_by_name` and `count_by_name` find files by their paths with a glob pattern, in
   one repository or in many.
-- `list_commits` and `show_commit` show the history; `list_workflow_runs` and `show_workflow_run` show GitHub Actions
-  runs and the end of the log of a failed step.
+- `list_commits`, `show_commit_files` and `show_commit` show the history; `list_workflow_runs` and
+  `show_workflow_run` show GitHub Actions runs and their jobs.
 - `list_repositories` lists the repositories that the token reaches; `create_repository` creates one,
   empty, with no commits; the first `write_files` call on it makes its first commit.
 - `batch` runs a list of calls of the actions that change something (`write_files`, `move_file`, `move_files` and
@@ -141,8 +141,16 @@ each file, and if a file or the branch changed in between, it commits nothing an
 at most 1,000,000 bytes of text. `list_files` with `recurse` reads the recursive tree of `branch:folder` (or of the
 branch for the whole repository) in one request; a listing longer than 1,000,000 bytes shows only its first entries,
 after a line `TRUNCATED:` with the totals. `list_workflow_runs` and `show_workflow_run` are in `src/workflows.ts`.
-`list_workflow_runs` lists 1,000 runs per call, in requests of 100 runs each. `show_workflow_run` shows the last 5,000
-lines of the log of each of the first 5 failed jobs; each log costs two requests.
+
+Wherever GitHub pages a list that an action returns, the action pages it the same way: one call returns one page of
+GitHub's, and the caller asks for the next page with another call, so no call joins several pages. When GitHub has a
+next page (its `Link` header names one), the result starts with a line `MORE:` that gives the number of the next page.
+`list_commits` lists up to 100 commits per page, without their files, because the files of each commit cost a request
+of their own; `show_commit_files` gives the files of up to 30 commits that the caller picks, the first 300 files of
+each, one request per commit. `show_commit` pages the files of a commit as GitHub does, 300 per page.
+`list_workflow_runs` lists up to 100 runs per page. `show_workflow_run` pages the jobs of a run, 100 per page, without
+logs. `list_repositories` lists 100 repositories per page, sorted by GitHub; its `name` filter picks from the page.
+The server joins pages only for its own work, such as finding the repositories for `find_by_name`.
 
 The read-only actions over a whole repository (`search`, `count`, `find_files` and `count_files`) run in a Durable
 Object, `RepositoryCache` (`src/repository-cache.ts`), one per repository, which keeps a copy of each text blob of the

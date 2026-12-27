@@ -6,7 +6,8 @@ import type { Settings } from "./environment.ts";
 import { ToolFailure } from "./failure.ts";
 import { fieldQueryProblem, fieldTests, type FieldQuery } from "./field-search.ts";
 import { listing, maximumListingBytes, maximumOperationCount, maximumReadBytes, maximumWriteBytes, readFiles, readFolder, writeFiles, type FileOperation } from "./files.ts";
-import { createRepository, GitHubRepository, listRepositories, maximumCommitCount, type CommitDescription, type Fetcher, type TreeChange } from "./github.ts";
+import { createRepository, GitHubRepository, listRepositories, listRepositoryPage, maximumCommitCount, maximumFilesCommitCount,
+	maximumRepositoryCount, type CommitDescription, type Fetcher, type TreeChange } from "./github.ts";
 import { commitDetail, commitListing } from "./history.ts";
 import { serverIcons } from "./landing-page.ts";
 import { moveThroughWorkflow, moveWorkflowFile, type MoveRunWaiters } from "./move-workflow.ts";
@@ -16,8 +17,7 @@ import { localQueryService, type NewBlob, type QueryRequest, type QueryService }
 import { maximumLineLength, maximumLineMatchCount, maximumPathMatchCount } from "./search.ts";
 import { failure, guarded, success, type ToolResult } from "./result.ts";
 import { commitFromMessage, repositoryPathFromUserPath } from "./text.ts";
-import { logLineCount, maximumLoggedJobCount, repositoryListing, runCount,
-	runDetail, runListing } from "./workflows.ts";
+import { maximumRunCount, repositoryListing, runDetail, runListing } from "./workflows.ts";
 
 export type { ToolResult } from "./result.ts";
 
@@ -28,9 +28,15 @@ const messageField = z.string().describe( "A one-line commit message saying what
 const versionField = z.string().min( 1 );
 const optionalVersionField = versionField.optional().describe( "The version of the file that read_file, read_files or " +
 	"read_folder returned, to make sure that the file has not changed since; omit to edit the file as it is now." );
-const defaultCommitCount = 10;
 const maximumMoveCount = 200;
 const maximumListedFileCount = 30;
+
+/**
+ * [Claude] Returns the result with a line at the top that names the next page, when there is one.
+ */
+function withNextPage( result: string, hasNextPage: boolean, page: number, what: string ): string {
+	return hasNextPage ? `MORE: page ${page + 1} lists the next ${what}.\n\n${result}` : result;
+}
 
 function optionalRepositoryPath( userPath: string | undefined ): string | undefined {
 	return userPath === undefined || userPath.trim() === "" ? undefined : repositoryPathFromUserPath( userPath );
@@ -405,37 +411,57 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			nameSearchParameters,
 			( { pattern, repository } ) => nameSearch( "count", pattern, repository ) ),
 
-		action( "list_commits", "Lists the latest commits, newest first, each with its id, date, who made it, its message and " +
-			"the files it added, changed, moved or deleted. Use it to find what changed recently, which file changed last, " +
-			"or the history of a file or folder; the history of a file stops where the file was moved.",
+		action( "list_commits", "Lists one page of the commits, newest first, each with its id, date, who made it and its " +
+			"summary line, without the files it touched; show_commit_files gives those, for the commits of interest. Use " +
+			"it to find what changed recently, or the history of a file or folder; the history of a file stops where the " +
+			"file was moved. When there are more commits, the result starts with \"MORE:\" and the number of the next page.",
 			z.object( {
 				repository: repositoryField,
 				path: z.string().optional().describe( "A file or folder, relative to the root of the repository, to list only " +
 					"the commits that touched it; omit for all commits." ),
-				count: z.number().int().min( 1 ).max( maximumCommitCount ).optional().describe( "How many commits to list; " +
-					`${defaultCommitCount} if omitted, at most ${maximumCommitCount}.` ),
+				count: z.number().int().min( 1 ).max( maximumCommitCount ).optional().describe( "How many commits a page " +
+					`holds; ${maximumCommitCount} if omitted, which is also the most.` ),
 				page: z.number().int().min( 1 ).optional().describe( "1, or omitted, for the latest commits; 2 for the ones " +
 					"before those, and so on." )
 			} ),
 			async ( { repository, path, count, page } ) => {
 				const repositoryPath = optionalRepositoryPath( path );
-				const commits = await ( await open( repository ) ).listCommits( repositoryPath ?? "", count ?? defaultCommitCount, page ?? 1 );
-				if( commits.length === 0 )
+				const listed = await ( await open( repository ) ).listCommits( repositoryPath ?? "", count ?? maximumCommitCount, page ?? 1 );
+				if( listed.items.length === 0 )
 					return success( repositoryPath === undefined ? "No commits found." : `No commits found for "${repositoryPath}".` );
+				return success( withNextPage( commitListing( listed.items, settings.timeZone ), listed.hasNextPage, page ?? 1, "commits" ) );
+			} ),
+
+		action( "show_commit_files", "Shows, for each of the given commits, its id, date, who made it and its summary line, " +
+			"and the files it added, changed, moved or deleted, without the diffs; the first 300 files of each commit, with " +
+			"a line saying so when it has more, which show_commit pages through. Use it after list_commits, which lists the " +
+			"commits without their files.",
+			z.object( {
+				repository: repositoryField,
+				ids: z.array( z.string().min( 1 ) ).min( 1 ).max( maximumFilesCommitCount ).describe( "The ids of the " +
+					`commits, as list_commits returned them, e.g. "a1b2c3d"; at most ${maximumFilesCommitCount}.` )
+			} ),
+			async ( { repository, ids } ) => {
+				const opened = await open( repository );
+				const commits = await Promise.all( ids.map( id => opened.readCommit( id.trim(), 1 ) ) );
 				return success( commitListing( commits, settings.timeZone ) );
 			} ),
 
 		action( "show_commit", "Shows what exactly changed in one commit: its whole message and the diff of each file it " +
-			"touched, however long. Pass a path to see the changes of one file or folder only.",
+			"touched, however long, 300 files per page. When the commit has more files, the result starts with \"MORE:\" " +
+			"and the number of the next page. Pass a path to see the changes of one file or folder only; it picks from the " +
+			"files of the page.",
 			z.object( {
 				repository: repositoryField,
 				id: z.string().min( 1 ).describe( "The commit id that list_commits returned, e.g. \"a1b2c3d\"." ),
 				path: z.string().optional().describe( "A file or folder, relative to the root of the repository, to show only " +
-					"its changes; omit for all files." )
+					"its changes; omit for all files." ),
+				page: z.number().int().min( 1 ).optional().describe( "1, or omitted, for the first 300 files; 2 for the ones " +
+					"after those, and so on." )
 			} ),
-			async ( { repository, id, path } ) => {
-				const commit = await ( await open( repository ) ).readCommit( id.trim() );
-				return success( commitDetail( commit, optionalRepositoryPath( path ), settings.timeZone ) );
+			async ( { repository, id, path, page } ) => {
+				const commit = await ( await open( repository ) ).readCommit( id.trim(), page ?? 1 );
+				return success( commitDetail( commit, optionalRepositoryPath( path ), page ?? 1, settings.timeZone ) );
 			} ),
 
 		changeAction( "write_files", "Applies a list of operations to files in one commit, all or nothing, in order: create a " +
@@ -521,44 +547,53 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 
 		action( "list_repositories", "Lists the repositories that the token of the server reaches, each with its name as " +
 			"owner/name, whether it is public or private, its description, its default branch, the date of its last push, " +
-			"and whether it is archived or a fork; all of them in one answer.",
+			`and whether it is archived or a fork; ${maximumRepositoryCount} per page. When there are more, the result ` +
+			"starts with \"MORE:\" and the number of the next page.",
 			z.object( {
 				visibility: z.enum( [ "all", "public", "private" ] ).optional().describe( "Which repositories to list; all " +
 					"if omitted." ),
 				name: z.string().optional().describe( "A text that the name of a repository must contain, ignoring case; " +
-					"omit to list all." ),
+					"omit to list all. It picks from the repositories of the page, so the next pages may have more matches." ),
 				sort: z.enum( [ "name", "pushed" ] ).optional().describe( "\"name\" for alphabetical order, \"pushed\" for " +
-					"the latest push first; \"pushed\" if omitted." )
+					"the latest push first; \"pushed\" if omitted." ),
+				page: z.number().int().min( 1 ).optional().describe( "1, or omitted, for the first page; 2 for the next, and " +
+					"so on." )
 			} ),
-			async ( { visibility, name, sort } ) =>
-				success( repositoryListing( await listRepositories( token, fetcher ), visibility ?? "all", name, sort ?? "pushed",
-					settings.timeZone ) ) ),
-
-		action( "list_workflow_runs", `Lists the latest ${runCount} GitHub Actions runs of the repository, newest first, ` +
-			"each with its id, workflow, title, branch, outcome (passed, failed, in progress and so on) and date.",
-			z.object( {
-				repository: repositoryField,
-				page: z.number().int().min( 1 ).optional().describe( `1, or omitted, for the latest ${runCount} runs; 2 for ` +
-					"the ones before those, and so on." )
-			} ),
-			async ( { repository, page } ) => {
-				const runs = await ( await open( repository ) ).listWorkflowRuns( runCount, page ?? 1 );
-				return success( runs.length === 0 ? "No workflow runs found." : runListing( runs, settings.timeZone ) );
+			async ( { visibility, name, sort, page } ) => {
+				const listed = await listRepositoryPage( token, visibility ?? "all", sort ?? "pushed", page ?? 1, fetcher );
+				return success( withNextPage( repositoryListing( listed.items, name, settings.timeZone ), listed.hasNextPage,
+					page ?? 1, "repositories" ) );
 			} ),
 
-		action( "show_workflow_run", "Shows one GitHub Actions run: its outcome, its jobs and their outcomes, the failed " +
-			`steps, and for each of the first ${maximumLoggedJobCount} failed jobs the last ${logLineCount} lines of the log ` +
-			"of the step that failed.",
+		action( "list_workflow_runs", "Lists one page of the GitHub Actions runs of the repository, newest first, each with " +
+			"its id, workflow, title, branch, outcome (passed, failed, in progress and so on) and date. When there are more " +
+			"runs, the result starts with \"MORE:\" and the number of the next page.",
 			z.object( {
 				repository: repositoryField,
-				id: z.number().int().min( 1 ).describe( "The id of the run, as list_workflow_runs returned it." )
+				count: z.number().int().min( 1 ).max( maximumRunCount ).optional().describe( "How many runs a page holds; " +
+					`${maximumRunCount} if omitted, which is also the most.` ),
+				page: z.number().int().min( 1 ).optional().describe( "1, or omitted, for the latest runs; 2 for the ones " +
+					"before those, and so on." )
 			} ),
-			async ( { repository, id } ) => {
+			async ( { repository, count, page } ) => {
+				const listed = await ( await open( repository ) ).listWorkflowRuns( count ?? maximumRunCount, page ?? 1 );
+				return success( listed.items.length === 0 ? "No workflow runs found."
+					: withNextPage( runListing( listed.items, settings.timeZone ), listed.hasNextPage, page ?? 1, "runs" ) );
+			} ),
+
+		action( "show_workflow_run", "Shows one GitHub Actions run: its outcome, and for each job its id, its outcome and " +
+			"its failed steps, 100 jobs per page, without logs. When there are more jobs, the result starts with " +
+			"\"MORE:\" and the number of the next page.",
+			z.object( {
+				repository: repositoryField,
+				id: z.number().int().min( 1 ).describe( "The id of the run, as list_workflow_runs returned it." ),
+				page: z.number().int().min( 1 ).optional().describe( "1, or omitted, for the first 100 jobs; 2 for the next " +
+					"100, and so on." )
+			} ),
+			async ( { repository, id, page } ) => {
 				const opened = await open( repository );
-				const [ run, jobs ] = await Promise.all( [ opened.readWorkflowRun( id ), opened.listRunJobs( id ) ] );
-				const failedJobs = jobs.filter( job => job.conclusion === "failure" ).slice( 0, maximumLoggedJobCount );
-				const logs = new Map( await Promise.all( failedJobs.map( async job => [ job.id, await opened.readJobLog( job.id ) ] as const ) ) );
-				return success( runDetail( run, jobs, logs, logLineCount, settings.timeZone ) );
+				const [ run, jobs ] = await Promise.all( [ opened.readWorkflowRun( id ), opened.listRunJobPage( id, page ?? 1 ) ] );
+				return success( withNextPage( runDetail( run, jobs.items, settings.timeZone ), jobs.hasNextPage, page ?? 1, "jobs" ) );
 			} ),
 
 		// [Claude] Offer no action that deletes a repository, because the git history cannot undo that.

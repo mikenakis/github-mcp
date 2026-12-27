@@ -87,20 +87,58 @@ export interface Commit {
 	date: string;
 	authorName: string;
 	message: string;
+	/** [Claude] The files of one page of the files of the commit, or none when the commit was listed without them. */
 	files: CommitFile[];
+	/** [Claude] Whether GitHub has more files of the commit on later pages. */
+	hasMoreFiles: boolean;
 }
 
+/** [Claude] Represents one page of a list that GitHub pages, and whether GitHub has a page after it. */
+export interface Page<T> {
+	items: T[];
+	hasNextPage: boolean;
+}
+
+function jobFromGitHubJob( job: GitHubWorkflowJob ): WorkflowJob {
+	return {
+		id: job.id,
+		name: job.name,
+		status: job.status,
+		conclusion: job.conclusion ?? undefined,
+		steps: ( job.steps ?? [] ).map( step => ( {
+			number: step.number,
+			name: step.name,
+			status: step.status,
+			conclusion: step.conclusion ?? undefined,
+			startedAt: step.started_at ?? undefined,
+			completedAt: step.completed_at ?? undefined
+		} ) )
+	};
+}
+
+function hasNextPage( response: Response ): boolean {
+	return /rel="next"/.test( response.headers.get( "Link" ) ?? "" );
+}
+
+/** [Claude] GitHub lists at most 100 commits per page. */
+export const maximumCommitCount = 100;
+
 /**
- * [Claude] Each listed commit costs one request to GitHub on top of the list itself, because the list does not include
- * the files of each commit.
- * A Worker on the Workers Free plan may make at most 50 such requests per invocation
- * (https://developers.cloudflare.com/workers/platform/limits/), so the count stays well below that.
+ * [Claude] The files of each commit cost one request to GitHub, and a Worker on the Workers Free plan may make at most
+ * 50 requests per invocation (https://developers.cloudflare.com/workers/platform/limits/), so `show_commit_files`
+ * takes at most this many commits.
  */
-export const maximumCommitCount = 20;
+export const maximumFilesCommitCount = 30;
 
 export type Fetcher = ( input: string, init?: RequestInit ) => Promise<Response>;
 
 const apiOrigin = "https://api.github.com";
+
+/**
+ * [Claude] Each page of the jobs of a run is one request to GitHub, and a Worker on the Workers Free plan may make at
+ * most 50 requests per invocation, so `listRunJobs` reads at most this many pages of 100.
+ */
+const maximumJobPages = 8;
 const commitIdPattern = /^[0-9a-f]{4,40}$/i;
 const repositoryNamePattern = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)$/;
 
@@ -110,14 +148,15 @@ interface GitHubCommit {
 	files?: { filename: string; previous_filename?: string; status: string; patch?: string }[];
 }
 
-function commitFromGitHubCommit( body: GitHubCommit ): Commit {
+function commitFromGitHubCommit( body: GitHubCommit, hasMoreFiles: boolean ): Commit {
 	const files = ( body.files ?? [] ).map( file => ( {
 		path: file.filename,
 		previousPath: file.previous_filename,
 		status: file.status,
 		patch: file.patch
 	} ) );
-	return { id: body.sha, date: body.commit.author.date, authorName: body.commit.author.name, message: body.commit.message, files };
+	return { id: body.sha, date: body.commit.author.date, authorName: body.commit.author.name, message: body.commit.message, files,
+		hasMoreFiles };
 }
 
 function textFromBase64( base64: string ): string {
@@ -227,36 +266,60 @@ export interface RepositorySummary {
 
 /**
  * [Claude] Each page of the repository list is one request, and a Worker on the Workers Free plan may make at most 50
- * requests per invocation, so the list stops after this many pages of 100.
+ * requests per invocation, so `listRepositories` stops after this many pages of 100.
  */
 const maximumRepositoryPages = 20;
 
+/** [Claude] GitHub lists at most 100 repositories per page. */
+export const maximumRepositoryCount = 100;
+
+export type RepositoryVisibility = "all" | "public" | "private";
+export type RepositorySort = "name" | "pushed";
+
+async function readRepositoryPage( token: string, query: string, fetcher: Fetcher ): Promise<Page<RepositorySummary>> {
+	const url = `${apiOrigin}/user/repos?affiliation=owner&${query}`;
+	const response = await fetcher( url, { method: "GET", headers: requestHeaders( token, "application/vnd.github+json" ) } );
+	if( !response.ok )
+		throw new Error( `GitHub refused to list the repositories: HTTP ${response.status} ${( await response.text() ).slice( 0, 500 )}` );
+	const body = await response.json() as { full_name: string; private: boolean; description: string | null;
+		default_branch: string; pushed_at: string | null; archived: boolean; fork: boolean }[];
+	const items = body.map( entry => ( {
+		fullName: entry.full_name,
+		isPrivate: entry.private,
+		description: entry.description ?? undefined,
+		defaultBranch: entry.default_branch,
+		pushedAt: entry.pushed_at ?? undefined,
+		isArchived: entry.archived,
+		isFork: entry.fork
+	} ) );
+	return { items, hasNextPage: hasNextPage( response ) };
+}
+
 /**
- * [Claude] Returns every repository that the account of the token owns and the token reaches.
+ * [Claude] Returns every repository that the account of the token owns and the token reaches, for the work of the
+ * server itself, such as searching many repositories.
  */
 export async function listRepositories( token: string, fetcher: Fetcher ): Promise<RepositorySummary[]> {
 	const repositories: RepositorySummary[] = [];
 	for( let page = 1; page <= maximumRepositoryPages; page++ ) {
-		const url = `${apiOrigin}/user/repos?affiliation=owner&per_page=100&page=${page}`;
-		const response = await fetcher( url, { method: "GET", headers: requestHeaders( token, "application/vnd.github+json" ) } );
-		if( !response.ok )
-			throw new Error( `GitHub refused to list the repositories: HTTP ${response.status} ${( await response.text() ).slice( 0, 500 )}` );
-		const body = await response.json() as { full_name: string; private: boolean; description: string | null;
-			default_branch: string; pushed_at: string | null; archived: boolean; fork: boolean }[];
-		for( const entry of body )
-			repositories.push( {
-				fullName: entry.full_name,
-				isPrivate: entry.private,
-				description: entry.description ?? undefined,
-				defaultBranch: entry.default_branch,
-				pushedAt: entry.pushed_at ?? undefined,
-				isArchived: entry.archived,
-				isFork: entry.fork
-			} );
-		if( body.length < 100 )
+		const { items } = await readRepositoryPage( token, `per_page=100&page=${page}`, fetcher );
+		repositories.push( ...items );
+		if( items.length < 100 )
 			return repositories;
 	}
 	throw new ToolFailure( `There are more than ${maximumRepositoryPages * 100} repositories, more than this server lists.` );
+}
+
+/**
+ * [Claude] Returns one page of the repositories that the account of the token owns and the token reaches, as GitHub
+ * pages them: in alphabetical order or with the latest push first.
+ */
+export async function listRepositoryPage( token: string, visibility: RepositoryVisibility, sort: RepositorySort, page: number,
+	fetcher: Fetcher ): Promise<Page<RepositorySummary>> {
+	assert( Number.isInteger( page ) && page >= 1 );
+	const order = sort === "name" ? "sort=full_name&direction=asc" : "sort=pushed&direction=desc";
+	return await readRepositoryPage( token, `visibility=${visibility}&${order}&per_page=${maximumRepositoryCount}&page=${page}`,
+		fetcher );
 }
 
 export class EmptyRepositoryFailure extends ToolFailure {
@@ -606,23 +669,16 @@ export class GitHubRepository {
 	}
 
 	/**
-	 * [Claude] Returns the latest GitHub Actions runs of the repository, newest first, skipping the
-	 * `( page - 1 ) * count` newer ones; `count` is at most 100 or a multiple of 100.
+	 * [Claude] Returns one page of the GitHub Actions runs of the repository, newest first, as GitHub pages them,
+	 * `count` runs per page; `count` is at most 100, the most that GitHub returns per page.
 	 */
-	async listWorkflowRuns( count: number, page: number ): Promise<WorkflowRun[]> {
-		assert( Number.isInteger( count ) && count >= 1 && ( count <= 100 || count % 100 === 0 ) );
+	async listWorkflowRuns( count: number, page: number ): Promise<Page<WorkflowRun>> {
+		assert( Number.isInteger( count ) && count >= 1 && count <= 100 );
 		assert( Number.isInteger( page ) && page >= 1 );
-		// [Claude] Read the runs in pages of at most 100, because GitHub returns no more than 100 runs per request.
-		// The first page also gives the total number of runs, so no request is made for pages past the last run.
-		const pageSize = Math.min( count, 100 );
-		const pagesPerCall = count / pageSize;
-		const firstPage = ( page - 1 ) * pagesPerCall + 1;
-		const readPage = ( number: number ) => this.#json<{ total_count: number; workflow_runs: GitHubWorkflowRun[] }>( "GET",
-			`/actions/runs?per_page=${pageSize}&page=${number}`, undefined, "list the workflow runs" );
-		const first = await readPage( firstPage );
-		const lastPage = Math.min( firstPage + pagesPerCall - 1, Math.ceil( first.total_count / pageSize ) );
-		const rest = await Promise.all( Array.from( { length: Math.max( 0, lastPage - firstPage ) }, ( _, i ) => readPage( firstPage + 1 + i ) ) );
-		return [ first, ...rest ].flatMap( body => body.workflow_runs.map( workflowRunFromGitHubRun ) );
+		const response = await this.#request( "GET", `/actions/runs?per_page=${count}&page=${page}` );
+		await this.#requireSuccess( response, "list the workflow runs" );
+		const body = await response.json() as { workflow_runs: GitHubWorkflowRun[] };
+		return { items: body.workflow_runs.map( workflowRunFromGitHubRun ), hasNextPage: hasNextPage( response ) };
 	}
 
 	async readWorkflowRun( id: number ): Promise<WorkflowRun> {
@@ -661,25 +717,30 @@ export class GitHubRepository {
 	}
 
 	/**
-	 * [Claude] Returns the jobs of the latest attempt of the run, with their steps.
+	 * [Claude] Returns one page of the jobs of the latest attempt of the run, with their steps, as GitHub pages them,
+	 * 100 jobs per page.
+	 */
+	async listRunJobPage( runId: number, page: number ): Promise<Page<WorkflowJob>> {
+		assert( Number.isInteger( page ) && page >= 1 );
+		const response = await this.#request( "GET", `/actions/runs/${runId}/jobs?per_page=100${page === 1 ? "" : `&page=${page}`}` );
+		await this.#requireSuccess( response, `list the jobs of the workflow run ${runId}` );
+		const body = await response.json() as { jobs: GitHubWorkflowJob[] };
+		return { items: body.jobs.map( jobFromGitHubJob ), hasNextPage: hasNextPage( response ) };
+	}
+
+	/**
+	 * [Claude] Returns every job of the latest attempt of the run, with their steps, for the work of the server itself,
+	 * such as reporting on a run of the move workflow.
 	 */
 	async listRunJobs( runId: number ): Promise<WorkflowJob[]> {
-		const body = await this.#json<{ jobs: GitHubWorkflowJob[] }>( "GET", `/actions/runs/${runId}/jobs?per_page=100`, undefined,
-			`list the jobs of the workflow run ${runId}` );
-		return body.jobs.map( job => ( {
-			id: job.id,
-			name: job.name,
-			status: job.status,
-			conclusion: job.conclusion ?? undefined,
-			steps: ( job.steps ?? [] ).map( step => ( {
-				number: step.number,
-				name: step.name,
-				status: step.status,
-				conclusion: step.conclusion ?? undefined,
-				startedAt: step.started_at ?? undefined,
-				completedAt: step.completed_at ?? undefined
-			} ) )
-		} ) );
+		const jobs: WorkflowJob[] = [];
+		for( let page = 1; page <= maximumJobPages; page++ ) {
+			const listed = await this.listRunJobPage( runId, page );
+			jobs.push( ...listed.items );
+			if( !listed.hasNextPage )
+				return jobs;
+		}
+		throw new ToolFailure( `The workflow run ${runId} has more than ${maximumJobPages * 100} jobs, more than this server reads.` );
 	}
 
 	/**
@@ -705,31 +766,36 @@ export class GitHubRepository {
 	}
 
 	/**
-	 * [Claude] Returns the latest commits of the branch, newest first, that touched `path` (a file or a folder; empty
-	 * for the whole repository), skipping the `( page - 1 ) * count` newer ones.
+	 * [Claude] Returns one page of the commits of the branch, newest first, that touched `path` (a file or a folder;
+	 * empty for the whole repository), as GitHub pages them, `count` commits per page, without their files.
 	 * GitHub follows a file only under its current path, so the history of a file stops where the file was moved.
 	 */
-	async listCommits( path: string, count: number, page: number ): Promise<Commit[]> {
+	async listCommits( path: string, count: number, page: number ): Promise<Page<Commit>> {
 		assert( Number.isInteger( count ) && count >= 1 && count <= maximumCommitCount );
 		assert( Number.isInteger( page ) && page >= 1 );
 		const pathQuery = path === "" ? "" : `&path=${encodeURIComponent( path )}`;
 		const query = `?sha=${encodeURIComponent( this.#branch )}${pathQuery}&per_page=${count}&page=${page}`;
-		const entries = await this.#json<{ sha: string }[]>( "GET", `/commits${query}`, undefined, "list the commits" );
-		return await Promise.all( entries.map( entry => this.readCommit( entry.sha ) ) );
+		const response = await this.#request( "GET", `/commits${query}` );
+		await this.#requireSuccess( response, "list the commits" );
+		const entries = await response.json() as GitHubCommit[];
+		const items = entries.map( entry => commitFromGitHubCommit( { ...entry, files: [] }, false ) );
+		return { items, hasNextPage: hasNextPage( response ) };
 	}
 
 	/**
-	 * [Claude] Returns the commit with its files and their diffs; `id` may be the full SHA or a unique prefix of it.
+	 * [Claude] Returns the commit with one page of its files and their diffs, as GitHub pages them, 300 files per page;
+	 * `id` may be the full SHA or a unique prefix of it.
 	 */
-	async readCommit( id: string ): Promise<Commit> {
+	async readCommit( id: string, page: number ): Promise<Commit> {
+		assert( Number.isInteger( page ) && page >= 1 );
 		if( !commitIdPattern.test( id ) )
 			throw new ToolFailure( `"${id}" is not a commit id. Use an id that list_commits returned.` );
-		const response = await this.#request( "GET", `/commits/${id}` );
+		const response = await this.#request( "GET", `/commits/${id}${page === 1 ? "" : `?page=${page}`}` );
 		if( response.status === 404 || response.status === 422 )
 			throw new ToolFailure( `No single commit has the id "${id}".` );
 		await this.#requireSuccess( response, `read the commit "${id}"` );
 		const body = await response.json() as GitHubCommit;
-		return commitFromGitHubCommit( body );
+		return commitFromGitHubCommit( body, hasNextPage( response ) );
 	}
 
 	async #json<T>( method: string, relativePath: string, body: unknown, action: string ): Promise<T> {

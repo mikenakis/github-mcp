@@ -4,14 +4,9 @@
 import type { RepositorySummary, WorkflowJob, WorkflowRun, WorkflowStep } from "./github.ts";
 import { readableDateFromIsoDate } from "./history.ts";
 
-export const runCount = 1_000;
+/** [Claude] GitHub lists at most 100 runs per page. */
+export const maximumRunCount = 100;
 export const logLineCount = 5_000;
-
-/**
- * [Claude] Each failed job costs two requests for its log, and a Worker on the Workers Free plan may make at most 50
- * requests per invocation, so the logs of at most this many failed jobs are shown.
- */
-export const maximumLoggedJobCount = 5;
 
 function outcome( status: string, conclusion: string | undefined ): string {
 	if( status !== "completed" )
@@ -69,12 +64,22 @@ function logLines( log: string ): string[] {
 }
 
 /**
- * [Claude] Returns the run, its jobs and their outcomes, and for each failed job with a log in `logs` the last
- * `lineCount` lines of the log of its failed step, or of the whole job when no step has failed or the step wrote
- * nothing.
+ * [Claude] Returns the last `lineCount` lines of the log of the failed step of the job, or of the whole job when no
+ * step has failed or the step wrote nothing, after a line that says what they are.
  */
-export function runDetail( run: WorkflowRun, jobs: readonly WorkflowJob[], logs: ReadonlyMap<number, string>, lineCount: number,
-	timeZone: string ): string {
+export function jobLogTail( job: WorkflowJob, log: string, lineCount: number ): string[] {
+	const failedStep = job.steps.find( step => step.conclusion === "failure" );
+	const stepLines = failedStep === undefined ? [] : stepLogLines( log, failedStep );
+	const shown = stepLines.length > 0 ? stepLines : logLines( log );
+	const tail = shown.slice( -lineCount );
+	const source = stepLines.length > 0 ? `the step "${failedStep!.name}"` : "the job";
+	return [ `Last ${tail.length} of ${shown.length} lines of the log of ${source}:`, ...tail ];
+}
+
+/**
+ * [Claude] Returns the run, and for each of the given jobs its id, its outcome and its failed steps.
+ */
+export function runDetail( run: WorkflowRun, jobs: readonly WorkflowJob[], timeZone: string ): string {
 	const lines = [
 		`Run ${run.id}: ${run.workflowName}, "${run.title}"`,
 		`Outcome: ${outcome( run.status, run.conclusion )}`,
@@ -83,37 +88,23 @@ export function runDetail( run: WorkflowRun, jobs: readonly WorkflowJob[], logs:
 		`On GitHub: ${run.url}`
 	];
 	for( const job of jobs ) {
-		lines.push( "", `Job "${job.name}": ${outcome( job.status, job.conclusion )}` );
-		const failedSteps = job.steps.filter( step => step.conclusion === "failure" );
-		for( const step of failedSteps )
+		lines.push( "", `Job ${job.id}, "${job.name}": ${outcome( job.status, job.conclusion )}` );
+		for( const step of job.steps.filter( step => step.conclusion === "failure" ) )
 			lines.push( `Failed step ${step.number}: "${step.name}"` );
-		const log = logs.get( job.id );
-		if( log === undefined )
-			continue;
-		const failedStep = failedSteps[0];
-		const stepLines = failedStep === undefined ? [] : stepLogLines( log, failedStep );
-		const shown = stepLines.length > 0 ? stepLines : logLines( log );
-		const tail = shown.slice( -lineCount );
-		const source = stepLines.length > 0 ? `the step "${failedStep!.name}"` : "the job";
-		lines.push( `Last ${tail.length} of ${shown.length} lines of the log of ${source}:`, ...tail );
 	}
 	return lines.join( "\n" );
 }
 
-export type RepositoryVisibility = "all" | "public" | "private";
-export type RepositorySort = "name" | "pushed";
-
-export function repositoryListing( repositories: readonly RepositorySummary[], visibility: RepositoryVisibility,
-	name: string | undefined, sort: RepositorySort, timeZone: string ): string {
+/**
+ * [Claude] Returns the repositories of one page whose name contains `name`, ignoring case, or all of them when `name`
+ * is empty or omitted, in the order given.
+ */
+export function repositoryListing( repositories: readonly RepositorySummary[], name: string | undefined, timeZone: string ): string {
 	const fragment = ( name ?? "" ).trim().toLowerCase();
 	const kept = repositories
-		.filter( repository => visibility === "all" || repository.isPrivate === ( visibility === "private" ) )
 		.filter( repository => fragment === "" || repository.fullName.slice( repository.fullName.indexOf( "/" ) + 1 ).toLowerCase().includes( fragment ) );
-	kept.sort( sort === "name"
-		? ( a, b ) => a.fullName.toLowerCase().localeCompare( b.fullName.toLowerCase() )
-		: ( a, b ) => ( b.pushedAt ?? "" ).localeCompare( a.pushedAt ?? "" ) );
 	if( kept.length === 0 )
-		return "No repositories found.";
+		return fragment === "" ? "No repositories found." : `No repository on this page has "${name!.trim()}" in its name.`;
 	const lines = kept.map( repository => {
 		const facts = [ repository.isPrivate ? "private" : "public", `default branch ${repository.defaultBranch}`,
 			repository.pushedAt === undefined ? "never pushed" : `last push ${readableDateFromIsoDate( repository.pushedAt, timeZone )}` ];
@@ -124,5 +115,8 @@ export function repositoryListing( repositories: readonly RepositorySummary[], v
 		const description = repository.description === undefined || repository.description.trim() === "" ? "" : `: ${repository.description.trim()}`;
 		return `${repository.fullName} (${facts.join( ", " )})${description}`;
 	} );
-	return [ `${kept.length} ${kept.length === 1 ? "repository" : "repositories"}:`, ...lines ].join( "\n" );
+	const header = fragment === ""
+		? `${kept.length} ${kept.length === 1 ? "repository" : "repositories"}:`
+		: `${kept.length} of the ${repositories.length} repositories on this page have "${name!.trim()}" in their name:`;
+	return [ header, ...lines ].join( "\n" );
 }
