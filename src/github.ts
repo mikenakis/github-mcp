@@ -744,6 +744,17 @@ export class GitHubRepository {
 	}
 
 	/**
+	 * [Claude] Returns the job with its steps.
+	 */
+	async readWorkflowJob( jobId: number ): Promise<WorkflowJob> {
+		const response = await this.#request( "GET", `/actions/jobs/${jobId}` );
+		if( response.status === 404 )
+			throw new ToolFailure( `The repository "${this.#owner}/${this.#name}" has no workflow job ${jobId}.` );
+		await this.#requireSuccess( response, `read the workflow job ${jobId}` );
+		return jobFromGitHubJob( await response.json() as GitHubWorkflowJob );
+	}
+
+	/**
 	 * [Claude] Returns the whole log of the job as plain text.
 	 * PEARL: GitHub answers with a redirect to a storage server that rejects the Authorization header of GitHub, so
 	 * the redirect is followed by hand, without that header.

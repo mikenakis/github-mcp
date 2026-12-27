@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { RepositorySummary, WorkflowJob, WorkflowRun } from "../src/github.ts";
-import { jobLogTail, repositoryListing, runDetail, runListing, stepLogLines } from "../src/workflows.ts";
+import { jobLogs, jobLogTail, repositoryListing, runDetail, runListing, stepLogLines } from "../src/workflows.ts";
 
 const run: WorkflowRun = {
 	id: 7, workflowName: "CI", title: "Fix the build", branch: "master", event: "push", status: "completed",
@@ -50,6 +50,10 @@ describe( "workflow runs", () => {
 		expect( text ).toContain( "Last 2 of 4 lines of the log of the step \"Build\":\nerror CS1002: ; expected\n" +
 			"##[error]Process completed with exit code 1." );
 		expect( text ).not.toContain( "Post job cleanup" );
+	} );
+
+	test( "heads the log of each job with its id, name and outcome", () => {
+		expect( jobLogs( [ { job, log } ], 2 ) ).toMatch( /^Job 42, "build": failed\nLast 2 of 4 lines of the log of the step "Build":\n/ );
 	} );
 
 	test( "falls back to the end of the job log when no step failed", () => {

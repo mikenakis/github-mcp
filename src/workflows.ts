@@ -8,6 +8,12 @@ import { readableDateFromIsoDate } from "./history.ts";
 export const maximumRunCount = 100;
 export const logLineCount = 5_000;
 
+/**
+ * [Claude] Each job costs three requests to GitHub, one for its steps and two for its log, and a Worker on the Workers
+ * Free plan may make at most 50 requests per invocation, so `show_job_logs` takes at most this many jobs.
+ */
+export const maximumLoggedJobCount = 16;
+
 function outcome( status: string, conclusion: string | undefined ): string {
 	if( status !== "completed" )
 		return status.replaceAll( "_", " " );
@@ -74,6 +80,16 @@ export function jobLogTail( job: WorkflowJob, log: string, lineCount: number ): 
 	const tail = shown.slice( -lineCount );
 	const source = stepLines.length > 0 ? `the step "${failedStep!.name}"` : "the job";
 	return [ `Last ${tail.length} of ${shown.length} lines of the log of ${source}:`, ...tail ];
+}
+
+/**
+ * [Claude] Returns, for each job, its id, name and outcome, then the last `lineCount` lines of the log of its failed
+ * step, as `jobLogTail` picks them.
+ */
+export function jobLogs( jobs: readonly { job: WorkflowJob; log: string }[], lineCount: number ): string {
+	return jobs.map( ( { job, log } ) =>
+		[ `Job ${job.id}, "${job.name}": ${outcome( job.status, job.conclusion )}`, ...jobLogTail( job, log, lineCount ) ].join( "\n" ) )
+		.join( "\n\n" );
 }
 
 /**

@@ -28,7 +28,8 @@ action `list_actions` describes all the others:
   of their `field: value` lines; `find_by_name` and `count_by_name` find files by their paths with a glob pattern, in
   one repository or in many.
 - `list_commits`, `show_commit_files` and `show_commit` show the history; `list_workflow_runs` and
-  `show_workflow_run` show GitHub Actions runs and their jobs.
+  `show_workflow_run` show GitHub Actions runs and their jobs, and `show_job_logs` the end of the log of a failed
+  step.
 - `list_repositories` lists the repositories that the token reaches; `create_repository` creates one,
   empty, with no commits; the first `write_files` call on it makes its first commit.
 - `batch` runs a list of calls of the actions that change something (`write_files`, `move_file`, `move_files` and
@@ -149,7 +150,8 @@ next page (its `Link` header names one), the result starts with a line `MORE:` t
 of their own; `show_commit_files` gives the files of up to 30 commits that the caller picks, the first 300 files of
 each, one request per commit. `show_commit` pages the files of a commit as GitHub does, 300 per page.
 `list_workflow_runs` lists up to 100 runs per page. `show_workflow_run` pages the jobs of a run, 100 per page, without
-logs. `list_repositories` lists 100 repositories per page, sorted by GitHub; its `name` filter picks from the page.
+logs; `show_job_logs` gives the last 5,000 lines of the log of the failed step of up to 16 jobs that the caller picks,
+three requests per job: one for its steps, which say when the failed step ran, and two for its log. `list_repositories` lists 100 repositories per page, sorted by GitHub; its `name` filter picks from the page.
 The server joins pages only for its own work, such as finding the repositories for `find_by_name`.
 
 The read-only actions over a whole repository (`search`, `count`, `find_files` and `count_files`) run in a Durable

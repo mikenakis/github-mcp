@@ -17,7 +17,7 @@ import { localQueryService, type NewBlob, type QueryRequest, type QueryService }
 import { maximumLineLength, maximumLineMatchCount, maximumPathMatchCount } from "./search.ts";
 import { failure, guarded, success, type ToolResult } from "./result.ts";
 import { commitFromMessage, repositoryPathFromUserPath } from "./text.ts";
-import { maximumRunCount, repositoryListing, runDetail, runListing } from "./workflows.ts";
+import { jobLogs, logLineCount, maximumLoggedJobCount, maximumRunCount, repositoryListing, runDetail, runListing } from "./workflows.ts";
 
 export type { ToolResult } from "./result.ts";
 
@@ -582,8 +582,8 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			} ),
 
 		action( "show_workflow_run", "Shows one GitHub Actions run: its outcome, and for each job its id, its outcome and " +
-			"its failed steps, 100 jobs per page, without logs. When there are more jobs, the result starts with " +
-			"\"MORE:\" and the number of the next page.",
+			"its failed steps, 100 jobs per page, without logs; show_job_logs shows the logs of the jobs of interest. When " +
+			"there are more jobs, the result starts with \"MORE:\" and the number of the next page.",
 			z.object( {
 				repository: repositoryField,
 				id: z.number().int().min( 1 ).describe( "The id of the run, as list_workflow_runs returned it." ),
@@ -594,6 +594,23 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 				const opened = await open( repository );
 				const [ run, jobs ] = await Promise.all( [ opened.readWorkflowRun( id ), opened.listRunJobPage( id, page ?? 1 ) ] );
 				return success( withNextPage( runDetail( run, jobs.items, settings.timeZone ), jobs.hasNextPage, page ?? 1, "jobs" ) );
+			} ),
+
+		action( "show_job_logs", "Shows, for each of the given GitHub Actions jobs, its outcome and the last " +
+			`${logLineCount} lines of the log of the step that failed, or of the whole job when no step failed. Use it ` +
+			"after show_workflow_run, which gives the ids of the jobs of a run and their failed steps.",
+			z.object( {
+				repository: repositoryField,
+				ids: z.array( z.number().int().min( 1 ) ).min( 1 ).max( maximumLoggedJobCount ).describe( "The ids of the jobs, " +
+					`as show_workflow_run returned them; at most ${maximumLoggedJobCount}.` )
+			} ),
+			async ( { repository, ids } ) => {
+				const opened = await open( repository );
+				const jobs = await Promise.all( ids.map( async id => {
+					const [ job, log ] = await Promise.all( [ opened.readWorkflowJob( id ), opened.readJobLog( id ) ] );
+					return { job, log };
+				} ) );
+				return success( jobLogs( jobs, logLineCount ) );
 			} ),
 
 		// [Claude] Offer no action that deletes a repository, because the git history cannot undo that.

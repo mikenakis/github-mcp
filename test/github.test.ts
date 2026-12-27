@@ -90,6 +90,18 @@ describe( "GitHubRepository", () => {
 		expect( ( await repository( fetcher ).listWorkflowRuns( 100, 1 ) ).hasNextPage ).toBe( true );
 	} );
 
+	test( "reads a workflow job with its steps, and reports a missing one", async () => {
+		const { fetcher, requests } = scriptedFetcher( [
+			json( 200, { id: 42, name: "build", status: "completed", conclusion: "failure", steps: [ { number: 1, name: "Build",
+				status: "completed", conclusion: "failure", started_at: "2026-12-10T09:00:00Z", completed_at: "2026-12-10T09:01:00Z" } ] } ),
+			json( 404, { message: "Not Found" } )
+		] );
+		const job = await repository( fetcher ).readWorkflowJob( 42 );
+		expect( requests[0]?.url ).toBe( "https://api.github.com/repos/owner/repository/actions/jobs/42" );
+		expect( job.steps[0]?.conclusion ).toBe( "failure" );
+		await expect( repository( fetcher ).readWorkflowJob( 43 ) ).rejects.toThrow( ToolFailure );
+	} );
+
 	test( "follows the redirect of a job log by hand, without the token", async () => {
 		const requests: { url: string; init: RequestInit | undefined }[] = [];
 		const responses = [
