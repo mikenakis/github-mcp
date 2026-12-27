@@ -3,12 +3,6 @@ import type { Commit, CommitFile } from "./github.ts";
 
 const shortIdLength = 7;
 
-/**
- * [Claude] The diff that `commitDetail` returns is cut at this many characters, because a client that reads the result
- * aloud mostly needs the gist; a client that needs more can ask for one file at a time.
- */
-export const maximumDiffLength = 10_000;
-
 const dateFormats = new Map<string, Intl.DateTimeFormat>();
 
 /**
@@ -101,17 +95,9 @@ function fileMatchesPath( file: CommitFile, path: string ): boolean {
 	return candidates.some( candidate => candidate === path || candidate.startsWith( `${path}/` ) );
 }
 
-function textCutToLength( text: string, maximumLength: number ): string {
-	if( text.length <= maximumLength )
-		return text;
-	const lineEnd = text.lastIndexOf( "\n", maximumLength );
-	const cut = text.slice( 0, lineEnd === -1 ? maximumLength : lineEnd );
-	return `${cut}\n\n(Cut short here: the whole diff is ${text.length} characters. Pass a path to see one file at a time.)`;
-}
-
 /**
  * [Claude] Returns the commit with its whole message and the diff of each file that it touched, or only of the files
- * under `path` when one is given; the result is cut at `maximumDiffLength` characters.
+ * under `path` when one is given, however long the diff is.
  */
 export function commitDetail( commit: Commit, path: string | undefined, timeZone: string ): string {
 	const files = path === undefined ? commit.files : commit.files.filter( file => fileMatchesPath( file, path ) );
@@ -121,6 +107,5 @@ export function commitDetail( commit: Commit, path: string | undefined, timeZone
 		const diff = file.patch ?? "(GitHub gives no diff for this file, e.g. because it is binary or huge.)";
 		return `${fileChangeLine( file )}\n${diff}`;
 	} );
-	const text = [ commitHeading( commit, timeZone ), messageLines( commit ).join( "\n" ), ...fileBlocks ].join( "\n\n" );
-	return textCutToLength( text, maximumDiffLength );
+	return [ commitHeading( commit, timeZone ), messageLines( commit ).join( "\n" ), ...fileBlocks ].join( "\n\n" );
 }

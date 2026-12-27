@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { ToolFailure } from "../src/failure.ts";
 import type { Commit } from "../src/github.ts";
-import { commitDetail, commitListing, contributorFromCommit, maximumDiffLength, readableDateFromIsoDate } from "../src/history.ts";
+import { commitDetail, commitListing, contributorFromCommit, readableDateFromIsoDate } from "../src/history.ts";
 
 function commit( message: string, files: Commit["files"] = [] ): Commit {
 	return { id: "a1b2c3d4e5f6", date: "2026-11-20T13:22:00Z", authorName: "John Smith", message, files };
@@ -65,10 +65,9 @@ describe( "commitDetail", () => {
 	test( "refuses a path that the commit did not touch", () => {
 		expect( () => commitDetail( detailed, "Other.md", "UTC" ) ).toThrow( ToolFailure );
 	} );
-	test( "cuts a long diff at a line end", () => {
+	test( "shows a long diff whole", () => {
 		const longPatch = Array.from( { length: 2000 }, ( _, index ) => `+line ${index}` ).join( "\n" );
 		const text = commitDetail( commit( "Big", [ { path: "a.md", previousPath: undefined, status: "added", patch: longPatch } ] ), undefined, "UTC" );
-		expect( text ).toMatch( /\n\n\(Cut short here: the whole diff is \d+ characters\. Pass a path to see one file at a time\.\)$/ );
-		expect( text.indexOf( "\n\n(Cut short" ) ).toBeLessThanOrEqual( maximumDiffLength );
+		expect( text.endsWith( `added: a.md\n${longPatch}` ) ).toBe( true );
 	} );
 } );

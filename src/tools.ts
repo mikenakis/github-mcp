@@ -425,7 +425,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			} ),
 
 		action( "show_commit", "Shows what exactly changed in one commit: its whole message and the diff of each file it " +
-			"touched. A long result is cut short; pass a path to see the changes of one file only.",
+			"touched, however long. Pass a path to see the changes of one file or folder only.",
 			z.object( {
 				repository: repositoryField,
 				id: z.string().min( 1 ).describe( "The commit id that list_commits returned, e.g. \"a1b2c3d\"." ),
