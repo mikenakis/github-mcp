@@ -139,21 +139,25 @@ Every change to files goes through `write_files`, as a call of `batch` (`src/fil
 Git Data API, all or nothing: it commits on top of the branch head that it started from, checks the version given for
 each file, and if a file or the branch changed in between, it commits nothing and names the files. One call may carry
 at most 1,000,000 bytes of text. `list_files` with `recurse` reads the recursive tree of `branch:folder` (or of the
-branch for the whole repository) in one request; a listing longer than 80,000 bytes shows only its first entries, after
-a line `TRUNCATED:` with the totals. `list_workflow_runs` and `show_workflow_run` are in `src/workflows.ts`.
+branch for the whole repository) in one request; a listing longer than 1,000,000 bytes shows only its first entries,
+after a line `TRUNCATED:` with the totals. `list_workflow_runs` and `show_workflow_run` are in `src/workflows.ts`.
+`list_workflow_runs` lists 1,000 runs per call, in requests of 100 runs each. `show_workflow_run` shows the last 5,000
+lines of the log of each of the first 5 failed jobs; each log costs two requests.
 
 The read-only actions over a whole repository (`search`, `count`, `find_files` and `count_files`) run in a Durable
 Object, `RepositoryCache` (`src/repository-cache.ts`), one per repository, which keeps a copy of each text blob of the
 repository in its SQLite storage, keyed by blob SHA. `find_files` and `count_files` are in `src/field-search.ts`. Each
 query reads the tree from GitHub, fetches only the blobs that the cache lacks, and drops the cached blobs that the
 branch no longer has; the writes of the server hand their new blobs to the cache. A blob SHA names one exact content, so
-the cache never goes stale.
+the cache never goes stale. `search` shows at most 20,000 lines and cuts a line longer than 30,000 characters down to
+the 30,000 characters around the match; `find_files` lists at most 2,000 paths. Both start with a `TRUNCATED:` line
+when there are more.
 
 `find_by_name` and `count_by_name` (`src/name-search.ts`) match a glob pattern against the whole path, ignoring case,
 reading only the tree. They take one repository, a glob pattern over the names of the repositories, or none for all of
 them. The Worker lists the repositories and asks the `RepositoryCache` of each one for its matching paths, so that each
 Durable Object makes its own requests to GitHub and the Worker stays within the 50 requests per invocation of the
-Workers Free plan. `find_by_name` shows at most 200 paths, with a `TRUNCATED:` line and the totals when there are more.
+Workers Free plan. `find_by_name` shows at most 2,000 paths, with a `TRUNCATED:` line and the totals when there are more.
 
 `move_file` and `move_files` (`src/moves.ts`) move files and folders in one commit, as if all moved at the same
 moment, and change nothing else: a moved file keeps its blob, so links to and from it stay as they were. In a

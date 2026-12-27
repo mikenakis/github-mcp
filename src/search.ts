@@ -8,8 +8,9 @@ const textExtensions = new Set( [
 	"editorconfig", "stignore"
 ] );
 
-export const maximumMatchCount = 200;
-const maximumLineLength = 300;
+export const maximumLineMatchCount = 20_000;
+export const maximumLineLength = 30_000;
+export const maximumPathMatchCount = 2_000;
 
 /**
  * [Claude] Represents what a line must contain to match: every one of `phrases`, and none of `excluded`, each without
@@ -95,7 +96,7 @@ function totals( matches: readonly FileMatches[] ): string {
 /**
  * [Claude] Returns the matching lines grouped by file, each as "line number: text", with long lines cut down to the
  * part around the match.
- * After `maximumMatchCount` lines it stops showing them, and a notice at the top of the result says how many lines
+ * After `maximumLineMatchCount` lines it stops showing them, and a notice at the top of the result says how many lines
  * and files it shows out of how many match.
  */
 export function searchResult( texts: ReadonlyMap<string, string>, query: LineQuery ): string {
@@ -106,9 +107,9 @@ export function searchResult( texts: ReadonlyMap<string, string>, query: LineQue
 	let shown = 0;
 	let shownFiles = 0;
 	for( const file of matches ) {
-		if( shown >= maximumMatchCount )
+		if( shown >= maximumLineMatchCount )
 			break;
-		const shownLines = file.lines.slice( 0, maximumMatchCount - shown );
+		const shownLines = file.lines.slice( 0, maximumLineMatchCount - shown );
 		blocks.push( [ file.path, ...shownLines.map( line => `  ${line.number}: ${line.text}` ) ].join( "\n" ) );
 		shown += shownLines.length;
 		shownFiles++;

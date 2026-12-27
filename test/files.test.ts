@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { listing, maximumReadBytes, maximumWriteBytes, readFiles, readFolder, writeFiles, type FileOperation } from "../src/files.ts";
+import { listing, maximumListingBytes, maximumReadBytes, maximumWriteBytes, readFiles, readFolder, writeFiles, type FileOperation } from "../src/files.ts";
 import { GitHubRepository, type CommitDescription, type Fetcher } from "../src/github.ts";
 
 function json( status: number, body: unknown ): Response {
@@ -210,10 +210,10 @@ describe( "listing", () => {
 	} );
 
 	test( "shows only the first entries of a listing too long for one answer, with the totals", () => {
-		const entries = Array.from( { length: 10_000 }, ( _, i ) => ( { path: `folder/file ${i}.md`, kind: "file" as const } ) );
+		const entries = Array.from( { length: 100_000 }, ( _, i ) => ( { path: `folder/file ${i}.md`, kind: "file" as const } ) );
 		const text = listing( [ { path: "folder", kind: "directory" }, ...entries ] );
-		expect( new TextEncoder().encode( text ).length ).toBeLessThanOrEqual( maximumReadBytes );
-		expect( text ).toMatch( /^TRUNCATED: there are 10000 files and 1 folders, / );
+		expect( new TextEncoder().encode( text ).length ).toBeLessThanOrEqual( maximumListingBytes );
+		expect( text ).toMatch( /^TRUNCATED: there are 100000 files and 1 folders, / );
 		expect( text ).toContain( "\n\nfolder/\nfolder/file 0.md\n" );
 	} );
 } );

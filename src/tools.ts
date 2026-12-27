@@ -5,7 +5,7 @@ import { batchActionName, maximumBatchCallCount, noBackgroundBatches, runCalls, 
 import type { Settings } from "./environment.ts";
 import { ToolFailure } from "./failure.ts";
 import { fieldQueryProblem, fieldTests, type FieldQuery } from "./field-search.ts";
-import { listing, maximumOperationCount, maximumReadBytes, maximumWriteBytes, readFiles, readFolder, writeFiles, type FileOperation } from "./files.ts";
+import { listing, maximumListingBytes, maximumOperationCount, maximumReadBytes, maximumWriteBytes, readFiles, readFolder, writeFiles, type FileOperation } from "./files.ts";
 import { createRepository, GitHubRepository, listRepositories, maximumCommitCount, type CommitDescription, type Fetcher, type TreeChange } from "./github.ts";
 import { commitDetail, commitListing } from "./history.ts";
 import { serverIcons } from "./landing-page.ts";
@@ -13,10 +13,10 @@ import { moveThroughWorkflow, moveWorkflowFile, type MoveRunWaiters } from "./mo
 import { plannedRelocations, type Move } from "./moves.ts";
 import { countByNameResult, findByNameResult, globRegex, isGlob } from "./name-search.ts";
 import { localQueryService, type NewBlob, type QueryRequest, type QueryService } from "./queries.ts";
-import { maximumMatchCount } from "./search.ts";
+import { maximumLineLength, maximumLineMatchCount, maximumPathMatchCount } from "./search.ts";
 import { failure, guarded, success, type ToolResult } from "./result.ts";
 import { commitFromMessage, repositoryPathFromUserPath } from "./text.ts";
-import { defaultLogLineCount, defaultRunCount, maximumLogLineCount, maximumLoggedJobCount, maximumRunCount, repositoryListing,
+import { logLineCount, maximumLoggedJobCount, repositoryListing, runCount,
 	runDetail, runListing } from "./workflows.ts";
 
 export type { ToolResult } from "./result.ts";
@@ -303,7 +303,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 		action( "list_files","Lists the files and folders directly under a folder of the repository, one per line, each " +
 			"folder with a trailing \"/\"; with recurse, every file and folder under it at any depth, binary files included " +
 			"(with an empty path, the whole repository in one call). Use recurse to find files that search cannot, such as " +
-			`images and icons. A listing longer than ${maximumReadBytes} bytes shows only its first entries, after a line ` +
+			`images and icons. A listing longer than ${maximumListingBytes} bytes shows only its first entries, after a line ` +
 			"starting with \"TRUNCATED:\" that gives the totals.",
 			z.object( {
 				repository: repositoryField,
@@ -354,8 +354,9 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			"a list of phrases) and none of the excluded phrases, ignoring case, and returns the lines grouped by file, with " +
 			"line numbers. The phrases are plain text, not patterns. A space in a phrase also matches \"%20\", so a file " +
 			"name such as \"Meeting notes.md\" also finds the Markdown links to that file. It reads the current files, " +
-			`so it sees changes at once. It shows at most ${maximumMatchCount} lines; when there are more, the result ` +
-			"starts with \"TRUNCATED:\" and the total number of matching lines and files.",
+			`so it sees changes at once. It shows at most ${maximumLineMatchCount} lines; when there are more, the result ` +
+			"starts with \"TRUNCATED:\" and the total number of matching lines and files. A line longer than " +
+			`${maximumLineLength} characters is cut down to the ${maximumLineLength} characters around the match.`,
 			searchParameters,
 			( { repository, phrase, exclude, folder } ) => query( repository, searchRequest( "search", phrase, exclude, folder ) ) ),
 
@@ -374,7 +375,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			"compared as plain strings, by character code, so dates written year-month-day compare in time order; numeric " +
 			"compares them as numbers instead, and a value that is not a number then fails every test. With list, the " +
 			"values are the items of the lines that start with \"- \" right under the field line, as in a list of tags. " +
-			`It lists at most ${maximumMatchCount} paths; when there are more, the result starts with "TRUNCATED:". ` +
+			`It lists at most ${maximumPathMatchCount} paths; when there are more, the result starts with "TRUNCATED:". ` +
 			"Example, the open tasks of John Smith without the tag errands that are due by 2026-12-03, soonest first: " +
 			"folder \"docs\", conditions [{field: \"assignee\", test: \"equals\", value: \"John Smith\"}, " +
 			"{field: \"tags\", list: true, test: \"matches\", value: \"^errands(/|$)\", not: true}, {field: \"completed\", " +
@@ -393,7 +394,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			"files included, in one repository or in many at once, and returns their paths in order of path; with more " +
 			"than one repository, the paths of each come after a line \"=== repository: <owner/name>\". The pattern must " +
 			"match the whole path from the root of the repository, ignoring case. It reads the current files, so it sees " +
-			`changes at once. It shows at most ${maximumMatchCount} paths; when there are more, the result starts with ` +
+			`changes at once. It shows at most ${maximumPathMatchCount} paths; when there are more, the result starts with ` +
 			"\"TRUNCATED:\" and the total number of matching files and repositories. Repositories that could not be " +
 			"searched are named at the end, with the reason.",
 			nameSearchParameters,
@@ -533,35 +534,31 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 				success( repositoryListing( await listRepositories( token, fetcher ), visibility ?? "all", name, sort ?? "pushed",
 					settings.timeZone ) ) ),
 
-		action( "list_workflow_runs", "Lists the latest GitHub Actions runs of the repository, newest first, each with its " +
-			"id, workflow, title, branch, outcome (passed, failed, in progress and so on) and date.",
+		action( "list_workflow_runs", `Lists the latest ${runCount} GitHub Actions runs of the repository, newest first, ` +
+			"each with its id, workflow, title, branch, outcome (passed, failed, in progress and so on) and date.",
 			z.object( {
 				repository: repositoryField,
-				count: z.number().int().min( 1 ).max( maximumRunCount ).optional().describe( "How many runs to list; " +
-					`${defaultRunCount} if omitted, at most ${maximumRunCount}.` ),
-				page: z.number().int().min( 1 ).optional().describe( "1, or omitted, for the latest runs; 2 for the ones " +
-					"before those, and so on." )
+				page: z.number().int().min( 1 ).optional().describe( `1, or omitted, for the latest ${runCount} runs; 2 for ` +
+					"the ones before those, and so on." )
 			} ),
-			async ( { repository, count, page } ) => {
-				const runs = await ( await open( repository ) ).listWorkflowRuns( count ?? defaultRunCount, page ?? 1 );
+			async ( { repository, page } ) => {
+				const runs = await ( await open( repository ) ).listWorkflowRuns( runCount, page ?? 1 );
 				return success( runs.length === 0 ? "No workflow runs found." : runListing( runs, settings.timeZone ) );
 			} ),
 
 		action( "show_workflow_run", "Shows one GitHub Actions run: its outcome, its jobs and their outcomes, the failed " +
-			"steps, and for each failed job the last lines of the log of the step that failed. Ask for more lines only when " +
-			"the ones shown do not explain the failure.",
+			`steps, and for each of the first ${maximumLoggedJobCount} failed jobs the last ${logLineCount} lines of the log ` +
+			"of the step that failed.",
 			z.object( {
 				repository: repositoryField,
-				id: z.number().int().min( 1 ).describe( "The id of the run, as list_workflow_runs returned it." ),
-				lines: z.number().int().min( 1 ).max( maximumLogLineCount ).optional().describe( "How many lines of each log " +
-					`to show; ${defaultLogLineCount} if omitted, at most ${maximumLogLineCount}.` )
+				id: z.number().int().min( 1 ).describe( "The id of the run, as list_workflow_runs returned it." )
 			} ),
-			async ( { repository, id, lines } ) => {
+			async ( { repository, id } ) => {
 				const opened = await open( repository );
 				const [ run, jobs ] = await Promise.all( [ opened.readWorkflowRun( id ), opened.listRunJobs( id ) ] );
 				const failedJobs = jobs.filter( job => job.conclusion === "failure" ).slice( 0, maximumLoggedJobCount );
 				const logs = new Map( await Promise.all( failedJobs.map( async job => [ job.id, await opened.readJobLog( job.id ) ] as const ) ) );
-				return success( runDetail( run, jobs, logs, lines ?? defaultLogLineCount, settings.timeZone ) );
+				return success( runDetail( run, jobs, logs, logLineCount, settings.timeZone ) );
 			} ),
 
 		// [Claude] Offer no action that deletes a repository, because the git history cannot undo that.

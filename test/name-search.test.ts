@@ -53,7 +53,7 @@ describe( "globRegex", () => {
 } );
 
 describe( "results", () => {
-	const paths = Array.from( { length: 250 }, ( _, i ) => `icons/i${String( i ).padStart( 3, "0" )}.ico` );
+	const paths = Array.from( { length: 2050 }, ( _, i ) => `icons/i${String( i ).padStart( 4, "0" )}.ico` );
 	const results: RepositoryMatches[] = [
 		{ repository: "owner/a", matches: pathMatches( [ "x.md", "b.ico", "a.ico" ], "**/*.ico" ) },
 		{ repository: "owner/b", matches: pathMatches( [ "x.md" ], "**/*.ico" ) },
@@ -61,18 +61,18 @@ describe( "results", () => {
 		{ repository: "owner/d", matches: { total: 0, paths: [], error: "There is no repository." } }
 	];
 
-	test( "lists the paths by repository, at most 200, and names the repositories not searched", () => {
+	test( "lists the paths by repository, at most 2,000, and names the repositories not searched", () => {
 		const text = findByNameResult( results, true );
-		expect( text ).toMatch( /^TRUNCATED: there are 252 matching files in 2 repositories, but only the first 200 paths, from 2 repositories, are shown\./ );
-		expect( text ).toContain( "=== repository: owner/a\na.ico\nb.ico\n\n=== repository: owner/c\nicons/i000.ico\n" );
-		expect( text ).toContain( "icons/i197.ico\n\n=== not searched:\nowner/d: There is no repository." );
-		expect( text ).not.toContain( "i198" );
+		expect( text ).toMatch( /^TRUNCATED: there are 2052 matching files in 2 repositories, but only the first 2000 paths, from 2 repositories, are shown\./ );
+		expect( text ).toContain( "=== repository: owner/a\na.ico\nb.ico\n\n=== repository: owner/c\nicons/i0000.ico\n" );
+		expect( text ).toContain( "icons/i1997.ico\n\n=== not searched:\nowner/d: There is no repository." );
+		expect( text ).not.toContain( "i1998" );
 		expect( text ).not.toContain( "owner/b" );
 	} );
 
 	test( "counts the files of each repository", () => {
-		expect( countByNameResult( results, true ) ).toBe( "252 matching files in 2 repositories, of 3 repositories searched.\n" +
-			"owner/a: 2\nowner/c: 250\n\n=== not searched:\nowner/d: There is no repository." );
+		expect( countByNameResult( results, true ) ).toBe( "2052 matching files in 2 repositories, of 3 repositories searched.\n" +
+			"owner/a: 2\nowner/c: 2050\n\n=== not searched:\nowner/d: There is no repository." );
 	} );
 
 	test( "lists the paths of one repository without grouping, and fails its failure", () => {

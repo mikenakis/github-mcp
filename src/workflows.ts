@@ -4,10 +4,8 @@
 import type { RepositorySummary, WorkflowJob, WorkflowRun, WorkflowStep } from "./github.ts";
 import { readableDateFromIsoDate } from "./history.ts";
 
-export const defaultRunCount = 10;
-export const maximumRunCount = 50;
-export const defaultLogLineCount = 50;
-export const maximumLogLineCount = 500;
+export const runCount = 1_000;
+export const logLineCount = 5_000;
 
 /**
  * [Claude] Each failed job costs two requests for its log, and a Worker on the Workers Free plan may make at most 50

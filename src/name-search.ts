@@ -2,7 +2,7 @@
  * [Claude] Finds files by their paths with glob patterns, in one repository or in many.
  */
 import { ToolFailure } from "./failure.ts";
-import { maximumMatchCount, plural } from "./search.ts";
+import { maximumPathMatchCount, plural } from "./search.ts";
 
 /**
  * [Claude] Returns the regular expression of a glob pattern, which must match a whole path, ignoring case.
@@ -84,7 +84,7 @@ export function isGlob( text: string ): boolean {
 
 /**
  * [Claude] Represents the files of one repository whose paths match: how many there are, and the first
- * `maximumMatchCount` of them in order of path; or why the repository could not be searched.
+ * `maximumPathMatchCount` of them in order of path; or why the repository could not be searched.
  */
 export interface PathMatches {
 	readonly total: number;
@@ -95,7 +95,7 @@ export interface PathMatches {
 export function pathMatches( paths: readonly string[], pattern: string ): PathMatches {
 	const regex = globRegex( pattern );
 	const matching = paths.filter( path => regex.test( path ) ).sort( ( a, b ) => a < b ? -1 : a > b ? 1 : 0 );
-	return { total: matching.length, paths: matching.slice( 0, maximumMatchCount ), error: undefined };
+	return { total: matching.length, paths: matching.slice( 0, maximumPathMatchCount ), error: undefined };
 }
 
 export interface RepositoryMatches {
@@ -117,7 +117,7 @@ function fileTotals( results: readonly RepositoryMatches[], grouped: boolean ): 
 
 /**
  * [Claude] Returns the matching paths, after a line "=== repository: owner/name" for each repository when `grouped`.
- * After `maximumMatchCount` paths it stops showing them, and a notice at the top of the result says how many paths
+ * After `maximumPathMatchCount` paths it stops showing them, and a notice at the top of the result says how many paths
  * and repositories it shows out of how many match.
  * The repositories that could not be searched are named at the end, with the reason.
  */
@@ -129,9 +129,9 @@ export function findByNameResult( results: readonly RepositoryMatches[], grouped
 	let shown = 0;
 	let shownRepositories = 0;
 	for( const result of found ) {
-		if( shown >= maximumMatchCount )
+		if( shown >= maximumPathMatchCount )
 			break;
-		const paths = result.matches.paths.slice( 0, maximumMatchCount - shown );
+		const paths = result.matches.paths.slice( 0, maximumPathMatchCount - shown );
 		blocks.push( grouped ? [ `=== repository: ${result.repository}`, ...paths ].join( "\n" ) : paths.join( "\n" ) );
 		shown += paths.length;
 		shownRepositories++;

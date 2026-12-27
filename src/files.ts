@@ -35,6 +35,11 @@ export const maximumWriteBytes = 1_000_000;
  */
 export const maximumReadBytes = 80_000;
 
+/**
+ * [Claude] A listing that `listing` returns may take this many bytes in UTF-8.
+ */
+export const maximumListingBytes = 1_000_000;
+
 const maximumListedPathCount = 30;
 
 function byteLength( text: string ): number {
@@ -293,18 +298,18 @@ export async function readFolder( repository: GitHubRepository, folder: string )
 
 /**
  * [Claude] Returns the entries one per line, each folder with a trailing "/".
- * A listing longer than `maximumReadBytes` would arrive cut off, so only the first lines that fit are returned, after a
- * line starting with "TRUNCATED:" that gives the totals.
+ * When the listing is longer than `maximumListingBytes`, only the first lines that fit are returned, after a line
+ * starting with "TRUNCATED:" that gives the totals.
  */
 export function listing( entries: readonly DirectoryEntry[] ): string {
 	if( entries.length === 0 )
 		return "(empty)";
 	const lines = entries.map( entry => entry.kind === "directory" ? `${entry.path}/` : entry.path );
 	const text = lines.join( "\n" );
-	if( byteLength( text ) <= maximumReadBytes )
+	if( byteLength( text ) <= maximumListingBytes )
 		return text;
 	// [Claude] Reserve room for the notice, whose length depends only on the numbers in it.
-	const budget = maximumReadBytes - 500;
+	const budget = maximumListingBytes - 500;
 	let used = 0;
 	let shown = 0;
 	for( const line of lines ) {
@@ -315,7 +320,7 @@ export function listing( entries: readonly DirectoryEntry[] ): string {
 	}
 	const folderCount = entries.filter( entry => entry.kind === "directory" ).length;
 	const notice = `TRUNCATED: there are ${entries.length - folderCount} files and ${folderCount} folders, which take ` +
-		`${byteLength( text )} bytes to list, more than the ${maximumReadBytes} that one answer can carry; only the first ` +
+		`${byteLength( text )} bytes to list, more than the ${maximumListingBytes} that one listing may take; only the first ` +
 		`${shown} entries are shown. List the folders under it one at a time.`;
 	return `${notice}\n\n${lines.slice( 0, shown ).join( "\n" )}`;
 }

@@ -607,14 +607,22 @@ export class GitHubRepository {
 
 	/**
 	 * [Claude] Returns the latest GitHub Actions runs of the repository, newest first, skipping the
-	 * `( page - 1 ) * count` newer ones.
+	 * `( page - 1 ) * count` newer ones; `count` is at most 100 or a multiple of 100.
 	 */
 	async listWorkflowRuns( count: number, page: number ): Promise<WorkflowRun[]> {
-		assert( Number.isInteger( count ) && count >= 1 && count <= 100 );
+		assert( Number.isInteger( count ) && count >= 1 && ( count <= 100 || count % 100 === 0 ) );
 		assert( Number.isInteger( page ) && page >= 1 );
-		const body = await this.#json<{ workflow_runs: GitHubWorkflowRun[] }>( "GET", `/actions/runs?per_page=${count}&page=${page}`,
-			undefined, "list the workflow runs" );
-		return body.workflow_runs.map( workflowRunFromGitHubRun );
+		// [Claude] Read the runs in pages of at most 100, because GitHub returns no more than 100 runs per request.
+		// The first page also gives the total number of runs, so no request is made for pages past the last run.
+		const pageSize = Math.min( count, 100 );
+		const pagesPerCall = count / pageSize;
+		const firstPage = ( page - 1 ) * pagesPerCall + 1;
+		const readPage = ( number: number ) => this.#json<{ total_count: number; workflow_runs: GitHubWorkflowRun[] }>( "GET",
+			`/actions/runs?per_page=${pageSize}&page=${number}`, undefined, "list the workflow runs" );
+		const first = await readPage( firstPage );
+		const lastPage = Math.min( firstPage + pagesPerCall - 1, Math.ceil( first.total_count / pageSize ) );
+		const rest = await Promise.all( Array.from( { length: Math.max( 0, lastPage - firstPage ) }, ( _, i ) => readPage( firstPage + 1 + i ) ) );
+		return [ first, ...rest ].flatMap( body => body.workflow_runs.map( workflowRunFromGitHubRun ) );
 	}
 
 	async readWorkflowRun( id: number ): Promise<WorkflowRun> {

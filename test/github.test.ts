@@ -72,12 +72,27 @@ describe( "GitHubRepository", () => {
 	} );
 
 	test( "lists the workflow runs of the repository", async () => {
-		const { fetcher, requests } = scriptedFetcher( [ json( 200, { workflow_runs: [ { id: 7, name: "CI", display_title: "Fix",
+		const { fetcher, requests } = scriptedFetcher( [ json( 200, { total_count: 6, workflow_runs: [ { id: 7, name: "CI", display_title: "Fix",
 			head_branch: "master", event: "push", status: "completed", conclusion: "failure", head_sha: "abcdef1234",
 			created_at: "2026-12-10T09:00:00Z", updated_at: "2026-12-10T09:05:00Z", run_attempt: 1, html_url: "https://github.com/x" } ] } ) ] );
 		const runs = await repository( fetcher ).listWorkflowRuns( 5, 2 );
 		expect( runs[0]?.conclusion ).toBe( "failure" );
 		expect( requests[0]?.url ).toBe( "https://api.github.com/repos/owner/repository/actions/runs?per_page=5&page=2" );
+	} );
+
+	test( "lists more than 100 workflow runs in pages of 100, up to the last run", async () => {
+		const run = ( id: number ) => ( { id, name: "CI", display_title: "Fix", head_branch: "master", event: "push",
+			status: "completed", conclusion: "success", head_sha: "abcdef1234", created_at: "2026-12-10T09:00:00Z",
+			updated_at: "2026-12-10T09:05:00Z", run_attempt: 1, html_url: "https://github.com/x" } );
+		const { fetcher, requests } = scriptedFetcher( [
+			json( 200, { total_count: 1250, workflow_runs: Array.from( { length: 100 }, ( _, i ) => run( 1000 + i ) ) } ),
+			json( 200, { total_count: 1250, workflow_runs: Array.from( { length: 100 }, ( _, i ) => run( 1100 + i ) ) } ),
+			json( 200, { total_count: 1250, workflow_runs: Array.from( { length: 50 }, ( _, i ) => run( 1200 + i ) ) } )
+		] );
+		const runs = await repository( fetcher ).listWorkflowRuns( 1000, 2 );
+		expect( runs.map( listed => listed.id ) ).toEqual( Array.from( { length: 250 }, ( _, i ) => 1000 + i ) );
+		expect( requests.map( request => request.url ) ).toEqual( [ 11, 12, 13 ].map( page =>
+			`https://api.github.com/repos/owner/repository/actions/runs?per_page=100&page=${page}` ) );
 	} );
 
 	test( "follows the redirect of a job log by hand, without the token", async () => {

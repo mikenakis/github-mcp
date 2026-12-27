@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { countFilesResult, fieldQueryProblem, findFiles, findFilesResult, type FieldCondition, type SortKey } from "../src/field-search.ts";
-import { maximumMatchCount } from "../src/search.ts";
+import { maximumPathMatchCount } from "../src/search.ts";
 
 function item( assignee: string, tags: string[], due: string, priority: string, completed = "" ): string {
 	return [ "---", `priority: ${priority}`, "tags:", ...tags.map( tag => `  - ${tag}` ), `assignee: ${assignee}`, `due: ${due}`,
@@ -102,10 +102,10 @@ describe( "results", () => {
 	} );
 
 	test( "says when it cuts the list short", () => {
-		const many = new Map( Array.from( { length: maximumMatchCount + 1 }, ( _, i ) => [ `n${i}.md`, "" ] as [ string, string ] ) );
+		const many = new Map( Array.from( { length: maximumPathMatchCount + 1 }, ( _, i ) => [ `n${i}.md`, "" ] as [ string, string ] ) );
 		const result = findFilesResult( many, { conditions: [], sort: [] } );
-		expect( result ).toMatch( new RegExp( `^TRUNCATED: ${maximumMatchCount + 1} files match\\.` ) );
-		expect( result.split( "\n" ).filter( line => line.endsWith( ".md" ) ) ).toHaveLength( maximumMatchCount );
+		expect( result ).toMatch( new RegExp( `^TRUNCATED: ${maximumPathMatchCount + 1} files match\\.` ) );
+		expect( result.split( "\n" ).filter( line => line.endsWith( ".md" ) ) ).toHaveLength( maximumPathMatchCount );
 	} );
 
 	test( "names a condition that lacks a value, has one it does not take, or cannot be numeric", () => {

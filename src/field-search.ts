@@ -2,7 +2,7 @@
  * [Claude] Finds the files that have lines of the form "field: value" whose values meet a set of conditions, and sorts
  * them by such values.
  */
-import { maximumMatchCount } from "./search.ts";
+import { maximumPathMatchCount } from "./search.ts";
 
 export const fieldTests = [ "equals", "not_equals", "less", "greater", "less_or_equal", "greater_or_equal", "contains",
 	"matches", "missing" ] as const;
@@ -230,18 +230,18 @@ function matchTotal( count: number ): string {
 
 /**
  * [Claude] Returns how many files match and their paths in order.
- * After `maximumMatchCount` paths it stops listing them, and a notice at the top says so.
+ * After `maximumPathMatchCount` paths it stops listing them, and a notice at the top says so.
  */
 export function findFilesResult( texts: ReadonlyMap<string, string>, query: FieldQuery ): string {
 	const paths = findFiles( texts, query );
 	const total = matchTotal( paths.length );
 	if( paths.length === 0 )
 		return total;
-	const header = paths.length > maximumMatchCount
-		? `TRUNCATED: ${total} Only the first ${maximumMatchCount} are listed. Add conditions or a folder to narrow it, or ` +
+	const header = paths.length > maximumPathMatchCount
+		? `TRUNCATED: ${total} Only the first ${maximumPathMatchCount} are listed. Add conditions or a folder to narrow it, or ` +
 			"use count_files to count them."
 		: total;
-	return [ header, "", ...paths.slice( 0, maximumMatchCount ) ].join( "\n" );
+	return [ header, "", ...paths.slice( 0, maximumPathMatchCount ) ].join( "\n" );
 }
 
 export function countFilesResult( texts: ReadonlyMap<string, string>, query: FieldQuery ): string {
