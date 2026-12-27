@@ -151,7 +151,8 @@ of their own; `show_commit_files` gives the files of up to 30 commits that the c
 each, one request per commit. `show_commit` pages the files of a commit as GitHub does, 300 per page.
 `list_workflow_runs` lists up to 100 runs per page. `show_workflow_run` pages the jobs of a run, 100 per page, without
 logs; `show_job_logs` gives the last 5,000 lines of the log of the failed step of up to 16 jobs that the caller picks,
-three requests per job: one for its steps, which say when the failed step ran, and two for its log. `list_repositories` lists 100 repositories per page, sorted by GitHub; its `name` filter picks from the page.
+three requests per job: one for its steps, which say when the failed step ran, and two for its log. `list_repositories` lists 100 repositories per
+page, sorted by GitHub.
 The server joins pages only for its own work, such as finding the repositories for `find_by_name`.
 
 The read-only actions over a whole repository (`search`, `count`, `find_files` and `count_files`) run in a Durable

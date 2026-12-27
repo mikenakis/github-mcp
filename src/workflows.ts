@@ -112,16 +112,12 @@ export function runDetail( run: WorkflowRun, jobs: readonly WorkflowJob[], timeZ
 }
 
 /**
- * [Claude] Returns the repositories of one page whose name contains `name`, ignoring case, or all of them when `name`
- * is empty or omitted, in the order given.
+ * [Claude] Returns the repositories, one per line with its facts, in the order given.
  */
-export function repositoryListing( repositories: readonly RepositorySummary[], name: string | undefined, timeZone: string ): string {
-	const fragment = ( name ?? "" ).trim().toLowerCase();
-	const kept = repositories
-		.filter( repository => fragment === "" || repository.fullName.slice( repository.fullName.indexOf( "/" ) + 1 ).toLowerCase().includes( fragment ) );
-	if( kept.length === 0 )
-		return fragment === "" ? "No repositories found." : `No repository on this page has "${name!.trim()}" in its name.`;
-	const lines = kept.map( repository => {
+export function repositoryListing( repositories: readonly RepositorySummary[], timeZone: string ): string {
+	if( repositories.length === 0 )
+		return "No repositories found.";
+	const lines = repositories.map( repository => {
 		const facts = [ repository.isPrivate ? "private" : "public", `default branch ${repository.defaultBranch}`,
 			repository.pushedAt === undefined ? "never pushed" : `last push ${readableDateFromIsoDate( repository.pushedAt, timeZone )}` ];
 		if( repository.isArchived )
@@ -131,8 +127,5 @@ export function repositoryListing( repositories: readonly RepositorySummary[], n
 		const description = repository.description === undefined || repository.description.trim() === "" ? "" : `: ${repository.description.trim()}`;
 		return `${repository.fullName} (${facts.join( ", " )})${description}`;
 	} );
-	const header = fragment === ""
-		? `${kept.length} ${kept.length === 1 ? "repository" : "repositories"}:`
-		: `${kept.length} of the ${repositories.length} repositories on this page have "${name!.trim()}" in their name:`;
-	return [ header, ...lines ].join( "\n" );
+	return [ `${repositories.length} ${repositories.length === 1 ? "repository" : "repositories"}:`, ...lines ].join( "\n" );
 }

@@ -70,18 +70,11 @@ describe( "repositoryListing", () => {
 	];
 
 	test( "lists the repositories in the order given, with the facts of each", () => {
-		expect( repositoryListing( repositories, undefined, "UTC" ) ).toBe( "3 repositories:\n" +
+		expect( repositoryListing( repositories, "UTC" ) ).toBe( "3 repositories:\n" +
 			"owner/Beta (public, default branch main, last push 2026-12-01 10:00 UTC, fork): Second\n" +
 			"owner/alpha (private, default branch master, last push 2026-12-09 10:00 UTC, archived)\n" +
 			"owner/gamma-beta (private, default branch master, never pushed)" );
-		expect( repositoryListing( [], undefined, "UTC" ) ).toBe( "No repositories found." );
+		expect( repositoryListing( [], "UTC" ) ).toBe( "No repositories found." );
 	} );
 
-	test( "picks from the page by part of the name, ignoring case", () => {
-		expect( repositoryListing( repositories, "BETA", "UTC" ).split( "\n" ) ).toEqual( [
-			"2 of the 3 repositories on this page have \"BETA\" in their name:",
-			"owner/Beta (public, default branch main, last push 2026-12-01 10:00 UTC, fork): Second",
-			"owner/gamma-beta (private, default branch master, never pushed)" ] );
-		expect( repositoryListing( repositories, "delta", "UTC" ) ).toBe( "No repository on this page has \"delta\" in its name." );
-	} );
 } );

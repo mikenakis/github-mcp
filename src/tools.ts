@@ -552,16 +552,14 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			z.object( {
 				visibility: z.enum( [ "all", "public", "private" ] ).optional().describe( "Which repositories to list; all " +
 					"if omitted." ),
-				name: z.string().optional().describe( "A text that the name of a repository must contain, ignoring case; " +
-					"omit to list all. It picks from the repositories of the page, so the next pages may have more matches." ),
 				sort: z.enum( [ "name", "pushed" ] ).optional().describe( "\"name\" for alphabetical order, \"pushed\" for " +
 					"the latest push first; \"pushed\" if omitted." ),
 				page: z.number().int().min( 1 ).optional().describe( "1, or omitted, for the first page; 2 for the next, and " +
 					"so on." )
 			} ),
-			async ( { visibility, name, sort, page } ) => {
+			async ( { visibility, sort, page } ) => {
 				const listed = await listRepositoryPage( token, visibility ?? "all", sort ?? "pushed", page ?? 1, fetcher );
-				return success( withNextPage( repositoryListing( listed.items, name, settings.timeZone ), listed.hasNextPage,
+				return success( withNextPage( repositoryListing( listed.items, settings.timeZone ), listed.hasNextPage,
 					page ?? 1, "repositories" ) );
 			} ),
 
