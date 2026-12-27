@@ -1,4 +1,4 @@
-import { assert, ToolFailure } from "./failure.ts";
+import { assert } from "./failure.ts";
 import type { Commit, CommitFile } from "./github.ts";
 
 const shortIdLength = 7;
@@ -92,28 +92,18 @@ export function commitListing( commits: Commit[], timeZone: string ): string {
 	return blocks.join( "\n\n" );
 }
 
-function fileMatchesPath( file: CommitFile, path: string ): boolean {
-	const candidates = file.previousPath === undefined ? [ file.path ] : [ file.path, file.previousPath ];
-	return candidates.some( candidate => candidate === path || candidate.startsWith( `${path}/` ) );
-}
-
 /**
- * [Claude] Returns the commit with its whole message and the diff of each file of `page` of its files, or only of the
- * files under `path` when one is given, however long the diff is; when the commit has more files, a line at the top
- * says which page shows them.
+ * [Claude] Returns the commit with its whole message and the diff of each file of `page` of its files, however long
+ * the diff is; when the commit has more files, a line at the top says which page shows them.
  */
-export function commitDetail( commit: Commit, path: string | undefined, page: number, timeZone: string ): string {
-	const files = path === undefined ? commit.files : commit.files.filter( file => fileMatchesPath( file, path ) );
-	if( path !== undefined && files.length === 0 && page === 1 && !commit.hasMoreFiles )
-		throw new ToolFailure( `The commit ${commit.id.slice( 0, shortIdLength )} did not touch "${path}".` );
+export function commitDetail( commit: Commit, page: number, timeZone: string ): string {
 	const blocks: string[] = [];
 	if( commit.hasMoreFiles )
 		blocks.push( `MORE: the commit has more files than page ${page} of its files holds; page ${page + 1} shows the next ones.` );
 	blocks.push( commitHeading( commit, timeZone ), messageLines( commit ).join( "\n" ) );
-	if( files.length === 0 )
-		blocks.push( path === undefined ? `(No files on page ${page} of the files of this commit.)`
-			: `(No files under "${path}" on page ${page} of the files of this commit.)` );
-	for( const file of files ) {
+	if( commit.files.length === 0 )
+		blocks.push( `(No files on page ${page} of the files of this commit.)` );
+	for( const file of commit.files ) {
 		const diff = file.patch ?? "(GitHub gives no diff for this file, e.g. because it is binary or huge.)";
 		blocks.push( `${fileChangeLine( file )}\n${diff}` );
 	}

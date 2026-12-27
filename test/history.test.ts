@@ -1,5 +1,4 @@
 import { describe, expect, test } from "vitest";
-import { ToolFailure } from "../src/failure.ts";
 import type { Commit } from "../src/github.ts";
 import { commitDetail, commitListing, contributorFromCommit, readableDateFromIsoDate } from "../src/history.ts";
 
@@ -55,28 +54,22 @@ describe( "commitDetail", () => {
 	] );
 
 	test( "shows the message and every diff", () => {
-		expect( commitDetail( detailed, undefined, 1, "UTC" ) ).toBe(
+		expect( commitDetail( detailed, 1, "UTC" ) ).toBe(
 			"a1b2c3d, 2026-11-20 13:22 UTC, Claude.ai\n\n" +
 			"Change two files\n\n" +
 			"changed: docs/a.md\n@@ -1 +1 @@\n-a\n+b\n\n" +
 			"added: b.png\n(GitHub gives no diff for this file, e.g. because it is binary or huge.)" );
 	} );
-	test( "shows only the files under the path", () => {
-		const text = commitDetail( detailed, "docs", 1, "UTC" );
-		expect( text ).toContain( "changed: docs/a.md" );
-		expect( text ).not.toContain( "b.png" );
-	} );
-	test( "refuses a path that the commit did not touch", () => {
-		expect( () => commitDetail( detailed, "Other.md", 1, "UTC" ) ).toThrow( ToolFailure );
-	} );
-	test( "names the next page of the files, and does not refuse a path that a later page may have", () => {
-		const text = commitDetail( { ...detailed, hasMoreFiles: true }, "Other.md", 2, "UTC" );
+	test( "names the next page of the files", () => {
+		const text = commitDetail( { ...detailed, hasMoreFiles: true }, 2, "UTC" );
 		expect( text ).toMatch( /^MORE: the commit has more files than page 2 of its files holds; page 3 shows the next ones\./ );
-		expect( text ).toContain( "(No files under \"Other.md\" on page 2 of the files of this commit.)" );
+	} );
+	test( "says when a page has no files", () => {
+		expect( commitDetail( commit( "Empty" ), 2, "UTC" ) ).toContain( "(No files on page 2 of the files of this commit.)" );
 	} );
 	test( "shows a long diff whole", () => {
 		const longPatch = Array.from( { length: 2000 }, ( _, index ) => `+line ${index}` ).join( "\n" );
-		const text = commitDetail( commit( "Big", [ { path: "a.md", previousPath: undefined, status: "added", patch: longPatch } ] ), undefined, 1, "UTC" );
+		const text = commitDetail( commit( "Big", [ { path: "a.md", previousPath: undefined, status: "added", patch: longPatch } ] ), 1, "UTC" );
 		expect( text.endsWith( `added: a.md\n${longPatch}` ) ).toBe( true );
 	} );
 } );

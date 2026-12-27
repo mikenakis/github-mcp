@@ -449,19 +449,16 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 
 		action( "show_commit", "Shows what exactly changed in one commit: its whole message and the diff of each file it " +
 			"touched, however long, 300 files per page. When the commit has more files, the result starts with \"MORE:\" " +
-			"and the number of the next page. Pass a path to see the changes of one file or folder only; it picks from the " +
-			"files of the page.",
+			"and the number of the next page.",
 			z.object( {
 				repository: repositoryField,
 				id: z.string().min( 1 ).describe( "The commit id that list_commits returned, e.g. \"a1b2c3d\"." ),
-				path: z.string().optional().describe( "A file or folder, relative to the root of the repository, to show only " +
-					"its changes; omit for all files." ),
 				page: z.number().int().min( 1 ).optional().describe( "1, or omitted, for the first 300 files; 2 for the ones " +
 					"after those, and so on." )
 			} ),
-			async ( { repository, id, path, page } ) => {
+			async ( { repository, id, page } ) => {
 				const commit = await ( await open( repository ) ).readCommit( id.trim(), page ?? 1 );
-				return success( commitDetail( commit, optionalRepositoryPath( path ), page ?? 1, settings.timeZone ) );
+				return success( commitDetail( commit, page ?? 1, settings.timeZone ) );
 			} ),
 
 		changeAction( "write_files", "Applies a list of operations to files in one commit, all or nothing, in order: create a " +
