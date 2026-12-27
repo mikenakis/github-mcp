@@ -131,8 +131,15 @@ const listingPreamble = "Call the tool `multitool` with `action` set to one of t
 	"there they only start the workflow and never wait for it, so the files reach their new paths only once it has " +
 	"run, and a failure of the workflow is told with a line \"NOTICE:\" too. To reorganize, prefer one move_files " +
 	"call over many move_file calls. " +
-	"list_commits and show_commit show what changed when, and by whom. list_repositories lists the repositories. " +
-	"list_workflow_runs and show_workflow_run show the GitHub Actions runs of a repository, and why a run failed.";
+	"list_commits lists the commits, with when and by whom, optionally only those that touched a file or folder, " +
+	"without their files; show_commit_files gives the files that the commits of interest touched, without the diffs; " +
+	"show_commit shows the whole message and the diffs of one commit. list_repositories lists the repositories. " +
+	"list_workflow_runs lists the GitHub Actions runs of a repository; show_workflow_run shows one run and its jobs, " +
+	"with their outcomes and failed steps, without logs; show_job_logs shows the end of the log of the failed step of " +
+	"the jobs of interest. " +
+	"Wherever GitHub pages a list (commits, the files of a commit, repositories, runs, the jobs of a run), the action " +
+	"returns one page of it per call; when there is a next page, the result starts with a line \"MORE:\" that gives " +
+	"its number, which the next call passes as page.";
 
 /**
  * [Claude] Is the watchers of an installation that cannot watch runs of the move workflow, which fail every move in a
