@@ -1,4 +1,4 @@
-import { assert, ToolFailure } from "./failure.ts";
+import { assert, GitHubRefusal, ToolFailure } from "./failure.ts";
 
 export interface FileVersion {
 	path: string;
@@ -171,6 +171,42 @@ function base64FromText( text: string ): string {
 	for( const byte of bytes )
 		binary += String.fromCharCode( byte );
 	return btoa( binary );
+}
+
+/**
+ * [Claude] Returns the status, the request ID and the body of a response that GitHub sent for a failed request, the body
+ * word for word.
+ */
+async function gitHubErrorText( response: Response ): Promise<string> {
+	const requestId = response.headers.get( "X-GitHub-Request-Id" );
+	return `HTTP ${response.status}${requestId === null ? "" : `, GitHub request ID ${requestId}`}: ${await response.text()}`;
+}
+
+/**
+ * [Claude] Returns a plain sentence that says why GitHub refused to start a workflow, from the status and the error text
+ * of its answer.
+ * GitHub answers 422 for several causes, which only its error text tells apart.
+ */
+function workflowRefusalCause( status: number, text: string, fileName: string, fullName: string ): string {
+	const lowerText = text.toLowerCase();
+	switch( status ) {
+		case 404:
+			return `The repository "${fullName}" has no workflow "${fileName}" in .github/workflows, or the token of this ` +
+				"server cannot see it.";
+		case 403:
+			return "GitHub did not allow it; most likely, the token of this server lacks the Actions (read and write) " +
+				`permission on "${fullName}".`;
+		case 422:
+			if( lowerText.includes( "workflow_dispatch" ) && lowerText.includes( "trigger" ) )
+				return `The workflow "${fileName}" cannot be started on request, because it has no workflow_dispatch trigger.`;
+			if( lowerText.includes( "disabled" ) )
+				return `The workflow "${fileName}" is disabled.`;
+			if( lowerText.includes( "input" ) )
+				return `The inputs do not match the ones that the workflow "${fileName}" declares.`;
+			return "GitHub found the request invalid.";
+		default:
+			return `GitHub could not start the workflow (HTTP ${status}).`;
+	}
 }
 
 function requestHeaders( token: string, accept: string ): Record<string, string> {
@@ -450,7 +486,8 @@ export class GitHubRepository {
 		const name = match[2]!;
 		const response = await fetcher( `${apiOrigin}/repos/${owner}/${name}`, { method: "GET", headers: requestHeaders( token, "application/vnd.github+json" ) } );
 		if( response.status === 404 )
-			throw new ToolFailure( `There is no repository "${owner}/${name}", or this server has no access to it.` );
+			throw new GitHubRefusal( `There is no repository "${owner}/${name}", or this server has no access to it.`,
+				await gitHubErrorText( response ) );
 		if( !response.ok )
 			throw new Error( `GitHub refused to read the repository "${owner}/${name}": HTTP ${response.status} ${( await response.text() ).slice( 0, 500 )}` );
 		const body = await response.json() as { default_branch: string };
@@ -464,6 +501,14 @@ export class GitHubRepository {
 		this.#name = name;
 		this.#branch = branch;
 		this.#fetcher = fetcher;
+	}
+
+	get fullName(): string {
+		return `${this.#owner}/${this.#name}`;
+	}
+
+	get branch(): string {
+		return this.#branch;
 	}
 
 	async readFile( path: string ): Promise<FileVersion> {
@@ -701,17 +746,16 @@ export class GitHubRepository {
 	}
 
 	/**
-	 * [Claude] Starts the workflow on the branch with the inputs, and returns the run that it started.
-	 * GitHub answers 403 when the token lacks the Actions (read and write) permission, so the failure names that
-	 * permission.
+	 * [Claude] Starts the workflow on the branch with the inputs, and returns the run that it started; when GitHub
+	 * refuses, the failure is a `GitHubRefusal` that says why.
 	 */
 	async dispatchWorkflow( fileName: string, inputs: Record<string, string> ): Promise<StartedRun> {
 		const response = await this.#request( "POST", `/actions/workflows/${encodeURIComponent( fileName )}/dispatches`,
 			{ ref: this.#branch, inputs, return_run_details: true } );
-		if( response.status === 403 )
-			throw new ToolFailure( `GitHub refused to start the workflow "${fileName}": the token of this server lacks the ` +
-				"Actions (read and write) permission." );
-		await this.#requireSuccess( response, `start the workflow "${fileName}"` );
+		if( !response.ok ) {
+			const text = await gitHubErrorText( response );
+			throw new GitHubRefusal( workflowRefusalCause( response.status, text, fileName, this.fullName ), text );
+		}
 		const body = await response.json() as { workflow_run_id: number; html_url: string };
 		return { id: body.workflow_run_id, url: body.html_url };
 	}

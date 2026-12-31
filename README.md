@@ -29,11 +29,11 @@ action `list_actions` describes all the others:
   one repository or in many.
 - `list_commits`, `show_commit_files` and `show_commit` show the history; `list_workflow_runs` and
   `show_workflow_run` show GitHub Actions runs and their jobs, and `show_job_logs` the end of the log of a failed
-  step.
+  step; `start_workflow` starts a workflow that has a `workflow_dispatch` trigger, without waiting for its outcome.
 - `list_repositories` lists the repositories that the token reaches; `create_repository` creates one,
   empty, with no commits; the first `write_files` call on it makes its first commit.
-- `batch` runs a list of calls of the actions that change something (`write_files`, `move_file`, `move_files` and
-  `create_repository`), one after another, and stops at the first that fails. Those actions run only this way, even a
+- `batch` runs a list of calls of the actions that change something (`write_files`, `move_file`, `move_files`,
+  `start_workflow` and `create_repository`), one after another, and stops at the first that fails. Those actions run only this way, even a
   single one. With `wait` false, it answers at once and runs the calls in the background; a failure is told with a line
   `NOTICE:` at the start of the answer to the next call of any action.
 
@@ -65,7 +65,7 @@ plan that allows custom connectors. The Workers Free plan is enough.
    | --- | --- | --- |
    | Contents | Read and write | Every action on files and commits. |
    | Metadata | Read | Always; GitHub adds it by itself. |
-   | Actions | Read and write | `list_workflow_runs` and `show_workflow_run` (read), and starting move workflows (write). Read is enough when no repository has a move workflow. |
+   | Actions | Read and write | `list_workflow_runs` and `show_workflow_run` (read), and `start_workflow` and starting move workflows (write). Read is enough when no repository has a move workflow and `start_workflow` is not used. |
    | Administration | Read and write | Only `create_repository`, and only with access to all repositories. It also lets the token delete repositories and change their settings, although the server offers no action that does; leave it out unless you need `create_repository`. |
 
 7. Store the secrets in the Worker; each command asks for the value:
@@ -142,6 +142,15 @@ each file, and if a file or the branch changed in between, it commits nothing an
 at most 1,000,000 bytes of text. `list_files` with `recurse` reads the recursive tree of `branch:folder` (or of the
 branch for the whole repository) in one request; a listing longer than 1,000,000 bytes shows only its first entries,
 after a line `TRUNCATED:` with the totals. `list_workflow_runs` and `show_workflow_run` are in `src/workflows.ts`.
+
+`start_workflow` starts the workflow on the default branch, through the `dispatches` endpoint of GitHub with
+`return_run_details`, so that the answer gives the id and the address of the run. The server does not watch the run,
+because only a workflow that calls the server back when it ends, as a move workflow does, can be watched without timed
+polling; the answer ends instead with a line `REMINDER:` that tells the caller to check the outcome later with
+`show_workflow_run`. When the workflow cannot be started, the answer gives the cause in a plain sentence, then the error
+message of GitHub word for word, as details for the caller, so that a voice app can say why without reading out the
+text of GitHub; GitHub answers 422 for several causes (no `workflow_dispatch` trigger, a disabled workflow, wrong
+inputs), which only its error message tells apart.
 
 Wherever GitHub pages a list that an action returns, the action pages it the same way: one call returns one page of
 GitHub's, and the caller asks for the next page with another call, so no call joins several pages. When GitHub has a

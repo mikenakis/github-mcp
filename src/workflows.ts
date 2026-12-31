@@ -1,7 +1,8 @@
 /*
  * [Claude] Turns GitHub Actions runs, and repository lists, into the short texts that the actions return.
  */
-import type { RepositorySummary, WorkflowJob, WorkflowRun, WorkflowStep } from "./github.ts";
+import { GitHubRefusal, ToolFailure } from "./failure.ts";
+import type { RepositorySummary, StartedRun, WorkflowJob, WorkflowRun, WorkflowStep } from "./github.ts";
 import { readableDateFromIsoDate } from "./history.ts";
 
 /** [Claude] GitHub lists at most 100 runs per page. */
@@ -128,4 +129,30 @@ export function repositoryListing( repositories: readonly RepositorySummary[], t
 		return `${repository.fullName} (${facts.join( ", " )})${description}`;
 	} );
 	return [ `${repositories.length} ${repositories.length === 1 ? "repository" : "repositories"}:`, ...lines ].join( "\n" );
+}
+
+/**
+ * [Claude] Returns the answer of `start_workflow` for a run that it started.
+ * The answer ends with a reminder to check the outcome, because the server does not watch the run, so nobody learns of
+ * a failure unless the caller asks.
+ */
+export function startedRunText( fileName: string, repository: string, branch: string, run: StartedRun ): string {
+	return `Started the workflow "${fileName}" of "${repository}" on the branch "${branch}": run ${run.id}, ${run.url}\n\n` +
+		`REMINDER: this answer does not tell whether the run succeeds. Check the outcome of run ${run.id} later, with ` +
+		"show_workflow_run, and remind the user of it.";
+}
+
+/**
+ * [Claude] Returns the answer of `start_workflow` for a workflow that could not be started: a plain sentence with the
+ * cause, then the error text of GitHub word for word, when there is one, as details for the caller only.
+ */
+export function workflowStartFailureText( fileName: string, repository: string, error: unknown ): string {
+	const head = `The workflow "${fileName}" of "${repository}" was not started.`;
+	if( error instanceof GitHubRefusal )
+		return `${head} ${error.message}\n\nDetails, only for working out the cause when the sentence above does not make ` +
+			`it clear, not for reading out to the user; the error message of GitHub, word for word:\n${error.gitHubText}`;
+	if( error instanceof ToolFailure )
+		return `${head} ${error.message}`;
+	return `${head} An unexpected error happened.\n\nDetails, only for working out the cause, not for reading out to ` +
+		`the user; the error message, word for word:\n${error instanceof Error ? error.message : String( error )}`;
 }

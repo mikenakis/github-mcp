@@ -17,7 +17,8 @@ import { localQueryService, type NewBlob, type QueryRequest, type QueryService }
 import { maximumLineLength, maximumLineMatchCount, maximumPathMatchCount } from "./search.ts";
 import { failure, guarded, success, type ToolResult } from "./result.ts";
 import { commitFromMessage, repositoryPathFromUserPath } from "./text.ts";
-import { jobLogs, logLineCount, maximumLoggedJobCount, maximumRunCount, repositoryListing, runDetail, runListing } from "./workflows.ts";
+import { jobLogs, logLineCount, maximumLoggedJobCount, maximumRunCount, repositoryListing, runDetail, runListing, startedRunText,
+	workflowStartFailureText } from "./workflows.ts";
 
 export type { ToolResult } from "./result.ts";
 
@@ -108,7 +109,7 @@ const listingPreamble = "Call the tool `multitool` with `action` set to one of t
 	"set to an object with the parameters of that action, as described by its JSON schema. " +
 	"Every action that works on files takes the repository as owner/name, and works on its default branch. " +
 	"Every change is a commit. " +
-	`The actions that change something (write_files, move_file, move_files, create_repository) run only as calls of ` +
+	`The actions that change something (write_files, move_file, move_files, start_workflow, create_repository) run only as calls of ` +
 	`the action ${batchActionName}, which takes a list of calls, even a list of one, and runs them one after another; ` +
 	"with wait false it answers at once, and runs them in the background. " +
 	"Use wait false whenever the user does not need to hear the outcome; if a call that ran without waiting fails, the " +
@@ -136,7 +137,8 @@ const listingPreamble = "Call the tool `multitool` with `action` set to one of t
 	"show_commit shows the whole message and the diffs of one commit. list_repositories lists the repositories. " +
 	"list_workflow_runs lists the GitHub Actions runs of a repository; show_workflow_run shows one run and its jobs, " +
 	"with their outcomes and failed steps, without logs; show_job_logs shows the end of the log of the failed step of " +
-	"the jobs of interest. " +
+	"the jobs of interest; start_workflow starts a workflow without waiting for its outcome, which is to be checked " +
+	"later with show_workflow_run. " +
 	"Wherever GitHub pages a list (commits, the files of a commit, repositories, runs, the jobs of a run), the action " +
 	"returns one page of it per call; when there is a next page, the result starts with a line \"MORE:\" that gives " +
 	"its number, which the next call passes as page.";
@@ -183,6 +185,25 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 			return await moveAndCommit( opened, moves, commit );
 		plannedRelocations( ( await opened.snapshot() ).files.map( file => file.path ), moves );
 		return success( await moveThroughWorkflow( opened, repository, moves, commit, clientName, waiters ) );
+	}
+	/**
+	 * [Claude] Starts the workflow and returns the answer of `start_workflow`, which is an error result with the cause
+	 * whenever the workflow could not be started, whatever went wrong.
+	 */
+	async function startWorkflow( repository: string, workflow: string,
+		inputs: Record<string, string | number | boolean> | undefined ): Promise<ToolResult> {
+		// [Claude] Accept the path of the workflow too, because GitHub names a workflow by its file name alone.
+		const fileName = workflow.trim().replace( /^.*\//, "" );
+		try {
+			const opened = await open( repository );
+			const run = await opened.dispatchWorkflow( fileName, Object.fromEntries( Object.entries( inputs ?? {} )
+				.map( ( [ name, value ] ) => [ name, String( value ) ] ) ) );
+			return success( startedRunText( fileName, opened.fullName, opened.branch, run ) );
+		} catch( error ) {
+			if( !( error instanceof ToolFailure ) )
+				console.error( error );
+			return failure( workflowStartFailureText( fileName, repository.trim(), error ) );
+		}
 	}
 	const phrasesField = z.union( [ z.string().min( 1 ), z.array( z.string().min( 1 ) ).min( 1 ) ] );
 	const folderField = z.string().optional().describe( "A folder, relative to the root of the repository, to search only " +
@@ -597,6 +618,22 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 				const [ run, jobs ] = await Promise.all( [ opened.readWorkflowRun( id ), opened.listRunJobPage( id, page ?? 1 ) ] );
 				return success( withNextPage( runDetail( run, jobs.items, settings.timeZone ), jobs.hasNextPage, page ?? 1, "jobs" ) );
 			} ),
+
+		changeAction( "start_workflow", "Starts a GitHub Actions workflow of the repository on its default branch, as " +
+			"\"Run workflow\" on GitHub does; the workflow must have a workflow_dispatch trigger. The answer gives the id " +
+			"and the address of the run, but not its outcome: check that later with show_workflow_run. Call it in a batch " +
+			"with wait true, so that the answer gives the id of the run. When the workflow cannot be started, the answer " +
+			"gives the cause in a plain sentence, then details for working out the cause, which are not to be read out to " +
+			"the user.",
+			z.object( {
+				repository: repositoryField,
+				workflow: z.string().min( 1 ).describe( "The file name of the workflow in .github/workflows, e.g. " +
+					"\"build.yml\"." ),
+				inputs: z.record( z.string(), z.union( [ z.string(), z.number(), z.boolean() ] ) ).optional().describe(
+					"The inputs that the workflow declares under workflow_dispatch, by name, e.g. {\"environment\": " +
+					"\"staging\"}; omit for none, or to let the inputs take their defaults." )
+			} ),
+			( { repository, workflow, inputs } ) => startWorkflow( repository, workflow, inputs ) ),
 
 		action( "show_job_logs", "Shows, for each of the given GitHub Actions jobs, its outcome and the last " +
 			`${logLineCount} lines of the log of the step that failed, or of the whole job when no step failed. Use it ` +
