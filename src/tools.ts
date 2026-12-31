@@ -108,7 +108,7 @@ export const listingActionName = "list_actions";
 const listingPreamble = "Call the tool `multitool` with `action` set to one of the action names below and `parameters` " +
 	"set to an object with the parameters of that action, as described by its JSON schema. " +
 	"Every action that works on files takes the repository as owner/name, and works on its default branch. " +
-	"Every change is a commit. " +
+	"Every change to files is a commit. " +
 	`The actions that change something (write_files, move_file, move_files, start_workflow, create_repository) run only as calls of ` +
 	`the action ${batchActionName}, which takes a list of calls, even a list of one, and runs them one after another; ` +
 	"with wait false it answers at once, and runs them in the background. " +
@@ -673,7 +673,7 @@ export function createActions( token: string, fetcher: Fetcher, clientName: stri
 	const changeActionNames = actions.filter( found => found.changes ).map( found => found.name ).join( ", " );
 	actions.push( action( batchActionName, "Runs a list of calls of the actions that change something " +
 		`(${changeActionNames}), which run only this way, even a single one. The calls run one after another, in order, ` +
-		"each as it would on its own, so each makes its own commit; the first that fails stops the batch, and the ones " +
+		"each as it would on its own, so each that changes files makes its own commit; the first that fails stops the batch, and the ones " +
 		"after it are not run. Every call is checked against the parameters of its action before any runs. With wait " +
 		"true (the default), the answer gives the result of each call. With wait false, the answer comes at once, and the " +
 		"calls run in the background; a failure is told in a line " +
